@@ -95,7 +95,8 @@ class Billrun_Signer_JsignpdfSigner extends Billrun_Signer_SignerAbstract
             $command = $this->buildCommand();
             $output = null;
             $return = null;
-            exec($command, $output, $return);
+            $safe_command = escapeshellcmd($command);
+            exec($safe_command, $output, $return);
             switch ($return) {
                 case 0:
                     // success

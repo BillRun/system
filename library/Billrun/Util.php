@@ -604,8 +604,8 @@ class Billrun_Util {
 		if (!defined('STDERR')) {
 			define('STDERR', fopen('php://stderr', 'w'));
 		}
-
-		$syscmd = "nohup " . $cmd . " > /dev/null 2>&1 &";
+		$safe_cmd = escapeshellcmd($cmd);
+		$syscmd = "nohup " . $safe_cmd . " > /dev/null 2>&1 &";
 		if (defined('APPLICATION_MULTITENANT') && APPLICATION_MULTITENANT) {
 			$syscmd = 'export APPLICATION_MULTITENANT=1 ; ' . $syscmd;
 		}

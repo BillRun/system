@@ -150,7 +150,8 @@ class CreatetenantAction extends ApiAction {
 		$permissions = Billrun_Factory::config()->getConfigValue('create_tenant.db_permissions', 'readWrite');
 		$createDbPath = Billrun_Factory::config()->getConfigValue('create_tenant.create_db_path', '');
 		$cmd = $createDbPath . ' ' . $this->db_name . ' ' . $this->db_user . ' ' . $this->db_pass . ' ' . $permissions;
-		exec($cmd, $output);
+		$safe_cmd = escapeshellcmd($cmd);
+		exec($safe_cmd, $output);
 		$err = $output[2];
 		if (strpos($err, 'Error') !== false) {
 			$this->desc = $err;
