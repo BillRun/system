@@ -10,6 +10,7 @@ import {
   runningRequestPaymentFilesListQuery,
   sendGenerateNewFileQuery,
   sendTransactionsReceiveFileQuery,
+  cancelTransactionsRequestFileQuery,
 } from '@/common/ApiQueries';
 
 export const actions = {
@@ -101,6 +102,16 @@ export const sendGenerateNewFile = (paymentGateway, fileType, data) => (dispatch
     .then(success => dispatch(apiBillRunSuccessHandler(success, successMessage)))
     .catch(error => {
       dispatch(apiBillRunErrorHandler(error, 'Error'));
+      return Promise.reject();
+    });
+}
+
+export const cancelTransactionsRequestFile = (logStamp, paymentGateway) => (dispatch) => {
+  const query = cancelTransactionsRequestFileQuery(logStamp, paymentGateway);
+  return apiBillRun(query)
+    .then(success => dispatch(apiBillRunSuccessHandler(success, 'File cancellation initiated')))
+    .catch(error => {
+      dispatch(apiBillRunErrorHandler(error, 'Error cancelling file'));
       return Promise.reject();
     });
 }

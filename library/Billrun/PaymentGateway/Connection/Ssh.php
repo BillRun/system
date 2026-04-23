@@ -196,6 +196,11 @@ class Billrun_PaymentGateway_Connection_Ssh extends Billrun_PaymentGateway_Conne
 		return $this->connection->deleteFile($file_path);
 	}
 
+	public function deleteExportedFile($fileName) {
+		$remote = rtrim($this->remoteDir, '/') . '/' . $fileName;
+		return $this->deleteRemote($remote);
+	}
+
 	/**
 	 * check if the received file was correctly received
 	 * @param String $remoteFile

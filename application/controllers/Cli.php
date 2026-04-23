@@ -74,7 +74,8 @@ class CliController extends Yaf_Controller_Abstract {
 				'cron' => 'scheduled tasks',
 				'compute' => 'Compute',
 				'worker' => 'Worker',
-				'send_file' => 'Send files to the configured remote directory'
+				'send_file' => 'Send files to the configured remote directory',
+				'cancel_transactions_request_file' => 'Cancel a transactions request file (asynchronous worker)'
 			);
 
 			$this->options = new Zend_Console_Getopt($input);
