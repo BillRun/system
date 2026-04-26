@@ -8,7 +8,7 @@
 
 /**
  * Canceller for transactions_request files.
- * Asynchronous worker — resumes from where it stopped if restarted.
+ * Asynchronous worker — resumes from where it stopped if restarted after a failure.
  *
  * @package  Canceller
  * @since    5.16
@@ -26,6 +26,11 @@ class Billrun_Canceller_TransactionsRequestFile {
 	protected $log;
 	protected $bills;
 
+	/** Steps completed in the current run (in-memory only). Written to DB only on failure. */
+	protected $completedSteps = [];
+
+	protected $cancelledCount = 0;
+
 	public function __construct($options) {
 		if (empty($options['log_stamp'])) {
 			throw new Exception('Billrun_Canceller_TransactionsRequestFile: missing log_stamp');
@@ -33,7 +38,7 @@ class Billrun_Canceller_TransactionsRequestFile {
 		if (empty($options['payment_gateway'])) {
 			throw new Exception('Billrun_Canceller_TransactionsRequestFile: missing payment_gateway');
 		}
-		$this->logStamp      = $options['log_stamp'];
+		$this->logStamp       = $options['log_stamp'];
 		$this->paymentGateway = $options['payment_gateway'];
 		$this->log   = Billrun_Factory::db()->logCollection();
 		$this->bills = Billrun_Factory::db()->billsCollection();
@@ -54,10 +59,29 @@ class Billrun_Canceller_TransactionsRequestFile {
 
 		Billrun_Factory::log("Starting cancellation for transactions_request file: {$this->logStamp}", Zend_Log::INFO);
 
-		$this->verifyBackup();
-		$this->deleteRemote();
-		$this->cancelTransactions();
-		$this->markCancelled();
+		try {
+			$this->verifyBackup();
+			$this->deleteRemote();
+			$this->cancelTransactions();
+			$this->markTransactionsRequestCancelled();
+		} catch (Exception $ex) {
+			// Persist which steps completed so a re-run can resume from where we stopped
+			if (!empty($this->completedSteps)) {
+				$stepsSet = [];
+				foreach ($this->completedSteps as $step) {
+					$stepsSet["cancellation_steps.{$step}"] = true;
+				}
+				$this->log->update(['stamp' => $this->logStamp], ['$set' => $stepsSet]);
+			}
+			$message = "Cancellation failed for file {$this->logStamp}: " . $ex->getMessage();
+			Billrun_Factory::log($message, Zend_Log::ALERT);
+			$this->appendLogError($message);
+			$this->log->update(
+				['stamp' => $this->logStamp],
+				['$set' => ['file_status' => Billrun_Generator_PaymentGateway_Custom_TransactionsRequest::CANCELLATION_FAILED_FILE_STATE]]
+			);
+			throw $ex;
+		}
 
 		Billrun_Factory::log("Cancellation complete for transactions_request file: {$this->logStamp}", Zend_Log::INFO);
 	}
@@ -69,9 +93,9 @@ class Billrun_Canceller_TransactionsRequestFile {
 			Billrun_Factory::log("Step verify_backup already done, skipping", Zend_Log::DEBUG);
 			return;
 		}
-		$logEntry  = $this->getLogEntry();
-		$backedTo  = (array) ($logEntry['backed_to'] ?? []);
-		$fileName  = $logEntry['file_name'] ?? '';
+		$logEntry = $this->getLogEntry();
+		$backedTo = (array) ($logEntry['backed_to'] ?? []);
+		$fileName = $logEntry['file_name'] ?? '';
 
 		$foundBackup = false;
 		foreach ($backedTo as $dir) {
@@ -96,8 +120,8 @@ class Billrun_Canceller_TransactionsRequestFile {
 			Billrun_Factory::log("Step delete_remote already done, skipping", Zend_Log::DEBUG);
 			return;
 		}
-		$logEntry  = $this->getLogEntry();
-		$fileName  = $logEntry['file_name'] ?? '';
+		$logEntry = $this->getLogEntry();
+		$fileName = $logEntry['file_name'] ?? '';
 
 		$exportDetails = $this->getExportConfig();
 		if (empty($exportDetails)) {
@@ -108,22 +132,21 @@ class Billrun_Canceller_TransactionsRequestFile {
 			return;
 		}
 
-		try {
-			$connection = Billrun_Factory::paymentGatewayConnection($exportDetails);
-			$deleted    = $connection->deleteExportedFile($fileName);
-			if ($deleted) {
-				Billrun_Factory::log("Deleted remote file: {$fileName}", Zend_Log::INFO);
-			} else {
-				$message = "Remote file '{$fileName}' not found or already deleted — continuing.";
-				Billrun_Factory::log($message, Zend_Log::WARN);
-				$this->appendLogWarning($message);
+		$connection = Billrun_Factory::paymentGatewayConnection($exportDetails);
+		$deleted    = $connection->deleteExportedFile($fileName);
+		if ($deleted) {
+			Billrun_Factory::log("Deleted remote file: {$fileName}", Zend_Log::INFO);
+		} else {
+			if ($connection->remoteFileExists($fileName)) {
+				$message = "Failed to delete remote file '{$fileName}' — file still exists on remote.";
+				Billrun_Factory::log($message, Zend_Log::ALERT);
+				$this->appendLogError($message);
+				throw new Exception($message);
 			}
-		} catch (Exception $ex) {
-			$message = "Error deleting remote file '{$fileName}': " . $ex->getMessage() . " — continuing.";
+			$message = "Remote file '{$fileName}' not found on remote — already deleted, continuing.";
 			Billrun_Factory::log($message, Zend_Log::WARN);
 			$this->appendLogWarning($message);
 		}
-
 		$this->markStepDone(self::STEP_DELETE_REMOTE);
 	}
 
@@ -133,7 +156,7 @@ class Billrun_Canceller_TransactionsRequestFile {
 			return;
 		}
 
-		$query = array_merge(
+		$query    = array_merge(
 			['generated_pg_file_log' => $this->logStamp],
 			Billrun_Bill::getNotRejectedOrCancelledQuery()
 		);
@@ -154,6 +177,8 @@ class Billrun_Canceller_TransactionsRequestFile {
 			$cancellationPayment = $payment->getCancellationPayment();
 			$cancellationsSave[] = $cancellationPayment;
 			$payment->markCancelled();
+			$payment->detachPaidBills();
+			$payment->detachPayingBills();
 			$payment->save();
 			$cancelledCount++;
 		}
@@ -169,42 +194,45 @@ class Billrun_Canceller_TransactionsRequestFile {
 		}
 
 		Billrun_Factory::log("Cancelled {$cancelledCount} transactions for file {$this->logStamp}", Zend_Log::INFO);
-		$this->log->update(
-			['stamp' => $this->logStamp],
-			['$set' => ['cancellation_cancelled_count' => $cancelledCount]]
-		);
+		$this->cancelledCount = $cancelledCount;
 		$this->markStepDone(self::STEP_CANCEL_TRANSACTIONS);
 	}
 
-	protected function markCancelled() {
+	protected function markTransactionsRequestCancelled() {
 		if ($this->isStepDone(self::STEP_MARK_CANCELLED)) {
 			Billrun_Factory::log("Step mark_cancelled already done, skipping", Zend_Log::DEBUG);
 			return;
 		}
-		$this->log->update(
-			['stamp' => $this->logStamp],
-			['$set' => [
-				'file_status'               => Billrun_Generator_PaymentGateway_Custom_TransactionsRequest::CANCELLED_FILE_STATE,
-				'cancellation_completed_at' => new Mongodloid_Date(),
-			]]
-		);
-		$this->markStepDone(self::STEP_MARK_CANCELLED);
-		$this->logEntry = null; // invalidate cache
+		$logEntry = $this->getLogEntry();
+		$update = [
+			'$set' => [
+				'cancellation_cancelled_count' => $this->cancelledCount,
+				'file_status'                  => Billrun_Generator_PaymentGateway_Custom_TransactionsRequest::CANCELLED_FILE_STATE,
+				'cancellation_completed_at'    => new Mongodloid_Date(),
+			],
+		];
+		if (!empty($logEntry['cancellation_steps'])) {
+			$update['$unset'] = ['cancellation_steps' => ''];
+		}
+		$this->log->update(['stamp' => $this->logStamp], $update);
+		$this->logEntry = null;
 	}
 
 	// ─── Progress tracking ────────────────────────────────────────────────────
 
 	protected function isStepDone($step) {
+		// Check in-memory first (steps done earlier in this same run)
+		if (in_array($step, $this->completedSteps, true)) {
+			return true;
+		}
+		// Check DB (steps persisted from a previous failed run)
 		$logEntry = $this->getLogEntry();
 		return !empty($logEntry['cancellation_steps'][$step]);
 	}
 
 	protected function markStepDone($step) {
-		$this->log->update(
-			['stamp' => $this->logStamp],
-			['$set' => ["cancellation_steps.{$step}" => true]]
-		);
-		$this->logEntry = null; // invalidate cache so next read is fresh
+		// Track in memory only — written to DB only if we later hit an exception
+		$this->completedSteps[] = $step;
 	}
 
 	// ─── Helpers ──────────────────────────────────────────────────────────────

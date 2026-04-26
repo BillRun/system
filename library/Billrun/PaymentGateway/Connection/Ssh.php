@@ -197,8 +197,34 @@ class Billrun_PaymentGateway_Connection_Ssh extends Billrun_PaymentGateway_Conne
 	}
 
 	public function deleteExportedFile($fileName) {
+		if (!$this->ensureConnected()) {
+			return false;
+		}
 		$remote = rtrim($this->remoteDir, '/') . '/' . $fileName;
 		return $this->deleteRemote($remote);
+	}
+
+	public function remoteFileExists($fileName) {
+		if (!$this->ensureConnected()) {
+			return false;
+		}
+		$remote = rtrim($this->remoteDir, '/') . '/' . $fileName;
+		return $this->connection->getFileSize($remote) !== false;
+	}
+
+	protected function ensureConnected() {
+		if (empty($this->connection)) {
+			return false;
+		}
+		if (!$this->connection->connected()) {
+			Billrun_Factory::log()->log("Reconnecting to SSH server...", Zend_Log::DEBUG);
+			$this->connection->connect($this->username);
+			if (!$this->connection->connected()) {
+				Billrun_Factory::log()->log("Could not connect to SSH server.", Zend_Log::ALERT);
+				return false;
+			}
+		}
+		return true;
 	}
 
 	/**

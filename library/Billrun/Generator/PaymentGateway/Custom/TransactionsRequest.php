@@ -20,6 +20,7 @@ class Billrun_Generator_PaymentGateway_Custom_TransactionsRequest extends Billru
 	const INITIAL_FILE_STATE = "waiting_for_confirmation";
 	const ASSUME_APPROVED_FILE_STATE = "assume_approved";
 	const CANCELLATION_IN_PROGRESS_FILE_STATE = "cancellation_in_progress";
+	const CANCELLATION_FAILED_FILE_STATE = "cancellation_failed";
 	const CANCELLED_FILE_STATE = "cancelled";
 	use Billrun_Traits_ConditionsCheck;
 	

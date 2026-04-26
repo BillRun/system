@@ -264,6 +264,9 @@ class RequestPaymentFiles extends Component {
     if (this.isCancellationInProgress(item)) {
       return <i className='fa fa-ban' style={{ color: 'orange' }} title="Cancellation in progress" />;
     }
+    if (this.isCancellationFailed(item)) {
+      return <i className='fa fa-exclamation-triangle' style={{ color: 'orange' }} title="Cancellation failed - click cancel to retry" />;
+    }
     if (this.isCancelled(item)) {
       return <i className='fa fa-times-circle danger-red' title="Cancelled" />;
     }
@@ -408,6 +411,8 @@ class RequestPaymentFiles extends Component {
   }
 
   isCancellationInProgress = (item) => item.get('file_status', '') === 'cancellation_in_progress';
+
+  isCancellationFailed = (item) => item.get('file_status', '') === 'cancellation_failed';
 
   isCancelled = (item) => item.get('file_status', '') === 'cancelled';
 
