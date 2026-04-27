@@ -28,7 +28,8 @@ class CancelTransactionsRequestFileTest extends \Codeception\Test\Unit
 	protected function _after() {
 		@unlink($this->backupDir . '/' . $this->fileName);
 		@rmdir($this->backupDir);
-		
+		$this->tester->cleanDB();
+
 	}
 
 	// ─── Parameter validation ─────────────────────────────────────────────────
