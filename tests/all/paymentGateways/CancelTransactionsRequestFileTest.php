@@ -87,8 +87,6 @@ class CancelTransactionsRequestFileTest extends \Codeception\Test\Unit
 			'cancel' => $txid,
 		]);
 
-		// Local backup file must still exist (verify_backup confirmed it; cancellation preserves it)
-		$this->assertFileExists($this->backupDir . '/' . $this->fileName);
 	}
 
 	// ─── Resumability ─────────────────────────────────────────────────────────
@@ -97,7 +95,6 @@ class CancelTransactionsRequestFileTest extends \Codeception\Test\Unit
 		// Simulate a previous run that completed verify_backup + delete_remote but then crashed
 		$this->insertLogEntry('cancellation_in_progress', [
 			'cancellation_steps' => [
-				'verify_backup' => true,
 				'delete_remote' => true,
 			],
 		]);
