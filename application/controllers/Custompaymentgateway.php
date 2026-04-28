@@ -85,14 +85,14 @@ class CustompaymentgatewayController extends ApiController {
 			Billrun_Generator_PaymentGateway_Custom_TransactionsRequest::CANCELLED_FILE_STATE,
 			//WHAT ABOUT ASSUME_APPROVED_FILE_STATE??
 		];
-		if (in_array($logEntry['file_status'] ?? '', $nonCancellableStatuses)) {
+		if (in_array($logEntry['cancellation_status'] ?? '', $nonCancellableStatuses)) {
 			return $this->setError('File is already cancelled');
 		}
 
 		$log->update(
 			['stamp' => $logStamp],
 			['$set' => [
-				'file_status'               => Billrun_Generator_PaymentGateway_Custom_TransactionsRequest::CANCELLATION_IN_PROGRESS_FILE_STATE,
+				'cancellation_status'       => Billrun_Generator_PaymentGateway_Custom_TransactionsRequest::CANCELLATION_IN_PROGRESS_FILE_STATE,
 				'cancellation_started_by'   => Billrun_Factory::user() ? Billrun_Factory::user()->getUsername() : null,
 				'cancellation_started_at'   => new Mongodloid_Date(),
 			]]

@@ -336,7 +336,7 @@ class RequestPaymentFiles extends Component {
     warnings: 1,
     info: 1,
     affects_bills: 1,
-    file_status: 1,
+    cancellation_status: 1,
   });
 
   getDefaultSort = () => Map({ creation_time: -1 });
@@ -410,11 +410,11 @@ class RequestPaymentFiles extends Component {
     return data.get("affects_bills", true) ? "Report" : "This file does not generate any reportable bills entities. Please refer to the generated file for details.";
   }
 
-  isCancellationInProgress = (item) => item.get('file_status', '') === 'cancellation_in_progress';
+  isCancellationInProgress = (item) => item.get('cancellation_status', '') === 'cancellation_in_progress';
 
-  isCancellationFailed = (item) => item.get('file_status', '') === 'cancellation_failed';
+  isCancellationFailed = (item) => item.get('cancellation_status', '') === 'cancellation_failed';
 
-  isCancelled = (item) => item.get('file_status', '') === 'cancelled';
+  isCancelled = (item) => item.get('cancellation_status', '') === 'cancelled';
 
   isCancellable = (item) =>
     item.get('affects_bills', true) === true &&

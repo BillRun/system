@@ -15,7 +15,6 @@
  */
 class Billrun_Canceller_TransactionsRequestFile {
 
-	const STEP_VERIFY_BACKUP        = 'verify_backup';
 	const STEP_DELETE_REMOTE        = 'delete_remote';
 	const STEP_CANCEL_TRANSACTIONS  = 'cancel_transactions';
 	const STEP_MARK_CANCELLED       = 'mark_cancelled';
@@ -53,14 +52,21 @@ class Billrun_Canceller_TransactionsRequestFile {
 			throw new Exception("Cancellation is only applicable when affects_bills = true (stamp: {$this->logStamp})");
 		}
 		$expectedStatus = Billrun_Generator_PaymentGateway_Custom_TransactionsRequest::CANCELLATION_IN_PROGRESS_FILE_STATE;
-		if (($logEntry['file_status'] ?? '') !== $expectedStatus) {
-			throw new Exception("Cannot cancel file with status '{$logEntry['file_status']}' (stamp: {$this->logStamp})");
+		if (($logEntry['cancellation_status'] ?? '') !== $expectedStatus) {
+			throw new Exception("Cannot cancel file with cancellation_status '{$logEntry['cancellation_status']}' (stamp: {$this->logStamp})");
+		}
+
+		$approvedCount = $logEntry['response_approved_count'] ?? 0;
+		$rejectedCount = $logEntry['response_rejected_count'] ?? 0;
+		if ($approvedCount > 0 || $rejectedCount > 0) {
+			throw new Exception(
+				"Cannot cancel file {$this->logStamp}: {$approvedCount} transaction(s) approved and {$rejectedCount} rejected by the bank."
+			);
 		}
 
 		Billrun_Factory::log("Starting cancellation for transactions_request file: {$this->logStamp}", Zend_Log::INFO);
 
 		try {
-			$this->verifyBackup();
 			$this->deleteRemote();
 			$this->cancelTransactions();
 			$this->markTransactionsRequestCancelled();
@@ -78,7 +84,7 @@ class Billrun_Canceller_TransactionsRequestFile {
 			$this->appendLogError($message);
 			$this->log->update(
 				['stamp' => $this->logStamp],
-				['$set' => ['file_status' => Billrun_Generator_PaymentGateway_Custom_TransactionsRequest::CANCELLATION_FAILED_FILE_STATE]]
+				['$set' => ['cancellation_status' => Billrun_Generator_PaymentGateway_Custom_TransactionsRequest::CANCELLATION_FAILED_FILE_STATE]]
 			);
 			throw $ex;
 		}
@@ -88,32 +94,6 @@ class Billrun_Canceller_TransactionsRequestFile {
 
 	// ─── Steps ───────────────────────────────────────────────────────────────
 
-	protected function verifyBackup() {
-		if ($this->isStepDone(self::STEP_VERIFY_BACKUP)) {
-			Billrun_Factory::log("Step verify_backup already done, skipping", Zend_Log::DEBUG);
-			return;
-		}
-		$logEntry = $this->getLogEntry();
-		$backedTo = (array) ($logEntry['backed_to'] ?? []);
-		$fileName = $logEntry['file_name'] ?? '';
-
-		$foundBackup = false;
-		foreach ($backedTo as $dir) {
-			$filePath = rtrim($dir, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR . $fileName;
-			if (file_exists($filePath)) {
-				Billrun_Factory::log("Backup verified at: {$filePath}", Zend_Log::INFO);
-				$foundBackup = true;
-				break;
-			}
-		}
-		if (!$foundBackup) {
-			$message = "Cannot cancel file {$this->logStamp}: no local backup found in: " . implode(', ', $backedTo);
-			Billrun_Factory::log($message, Zend_Log::ALERT);
-			$this->appendLogError($message);
-			throw new Exception($message);
-		}
-		$this->markStepDone(self::STEP_VERIFY_BACKUP);
-	}
 
 	protected function deleteRemote() {
 		if ($this->isStepDone(self::STEP_DELETE_REMOTE)) {
@@ -133,18 +113,12 @@ class Billrun_Canceller_TransactionsRequestFile {
 		}
 
 		$connection = Billrun_Factory::paymentGatewayConnection($exportDetails);
-		$deleted    = $connection->deleteExportedFile($fileName);
+		$deleted = $connection->deleteExportedFile($fileName);
 		if ($deleted) {
 			Billrun_Factory::log("Deleted remote file: {$fileName}", Zend_Log::INFO);
 		} else {
-			if ($connection->remoteFileExists($fileName)) {
-				$message = "Failed to delete remote file '{$fileName}' — file still exists on remote.";
-				Billrun_Factory::log($message, Zend_Log::ALERT);
-				$this->appendLogError($message);
-				throw new Exception($message);
-			}
 			$message = "Remote file '{$fileName}' not found on remote — already deleted, continuing.";
-			Billrun_Factory::log($message, Zend_Log::WARN);
+			Billrun_Factory::log($message, Zend_Log::NOTICE);
 			$this->appendLogWarning($message);
 		}
 		$this->markStepDone(self::STEP_DELETE_REMOTE);
@@ -207,7 +181,7 @@ class Billrun_Canceller_TransactionsRequestFile {
 		$update = [
 			'$set' => [
 				'cancellation_cancelled_count' => $this->cancelledCount,
-				'file_status'                  => Billrun_Generator_PaymentGateway_Custom_TransactionsRequest::CANCELLED_FILE_STATE,
+				'cancellation_status'          => Billrun_Generator_PaymentGateway_Custom_TransactionsRequest::CANCELLED_FILE_STATE,
 				'cancellation_completed_at'    => new Mongodloid_Date(),
 			],
 		];

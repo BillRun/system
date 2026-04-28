@@ -14,6 +14,7 @@ class Billrun_Processor_PaymentGateway_Custom extends Billrun_Processor_Updater 
 	public $now;
 	protected $configByType;
 	protected $bills;
+	protected $requestLogStamps = [];
 	protected $fileType;
 	protected $receiverSource;
 	protected $gatewayName;
@@ -181,9 +182,8 @@ class Billrun_Processor_PaymentGateway_Custom extends Billrun_Processor_Updater 
 			$cancelledStatuses = [
 				Billrun_Generator_PaymentGateway_Custom_TransactionsRequest::CANCELLED_FILE_STATE,
 				Billrun_Generator_PaymentGateway_Custom_TransactionsRequest::CANCELLATION_IN_PROGRESS_FILE_STATE,
-				Billrun_Generator_PaymentGateway_Custom_TransactionsRequest::CANCELLATION_FAILED_FILE_STATE
 			];
-			if (!empty($requestLog) && in_array($requestLog['file_status'] ?? '', $cancelledStatuses)) {
+			if (!empty($requestLog) && in_array($requestLog['cancellation_status'] ?? '', $cancelledStatuses)) {
 				$message = "Aborting response processing: related request file (stamp: {$this->correlatedValue}) has been cancelled or is being cancelled.";
 				Billrun_Factory::log($message, Zend_Log::ALERT);
 				$this->informationArray['errors'][] = $message;
@@ -211,7 +211,20 @@ class Billrun_Processor_PaymentGateway_Custom extends Billrun_Processor_Updater 
 				$this->informationArray = array_merge($this->informationArray, $this->getCustomPaymentGatewayFields());
 		Billrun_Factory::log("Updating records by rows...", Zend_Log::DEBUG);
 		$this->updatePaymentsByRows($data, $currentProcessor);
+		$this->updateRequestLog();
                 $this->updateLogFile();
+	}
+
+	protected function updateRequestLog() {
+		foreach ($this->requestLogStamps as $stamp => $counts) {
+			$this->log->update(
+				['stamp' => $stamp],
+				['$inc' => [
+					'response_approved_count' => $counts['confirmed'],
+					'response_rejected_count' => $counts['rejected'],
+				]]
+			);
+		}
 	}
 
 	protected function getRowDateTime($dateStr) {
