@@ -68,8 +68,8 @@ class CancelTransactionsRequestFileTest extends \Codeception\Test\Unit
 
 		// Log entry should be marked cancelled and cancellation_steps cleaned up
 		$this->tester->seeInCollection('log', [
-			'stamp'       => $this->logStamp,
-			'file_status' => 'cancelled',
+			'stamp'               => $this->logStamp,
+			'cancellation_status' => 'cancelled',
 		]);
 		$this->tester->dontSeeInCollection('log', [
 			'stamp'              => $this->logStamp,
@@ -105,8 +105,8 @@ class CancelTransactionsRequestFileTest extends \Codeception\Test\Unit
 
 		// Should complete: cancel_transactions + mark_cancelled ran
 		$this->tester->seeInCollection('log', [
-			'stamp'       => $this->logStamp,
-			'file_status' => 'cancelled',
+			'stamp'               => $this->logStamp,
+			'cancellation_status' => 'cancelled',
 		]);
 
 		// Bill should be cancelled (cancel_transactions step ran)
@@ -120,15 +120,92 @@ class CancelTransactionsRequestFileTest extends \Codeception\Test\Unit
 		]);
 	}
 
+	// ─── Guard: affects_bills revert ─────────────────────────────────────────
+
+	public function testAffectsBillsFalseReverts() {
+		$this->insertLogEntry('cancellation_in_progress', ['affects_bills' => false]);
+		$this->runCancelCommand();
+		$this->cli->seeInShellOutput('Cancellation failed');
+		// cancellation_status must be unset so the UI shows the file's original state
+		$this->tester->dontSeeInCollection('log', [
+			'stamp'               => $this->logStamp,
+			'cancellation_status' => ['$exists' => true],
+		]);
+	}
+
+	// ─── Guard: bank-processed transactions ──────────────────────────────────
+
+	public function testApprovedTransactionsBlockCancellation() {
+		$this->insertLogEntry('cancellation_in_progress', ['response_approved_count' => 2]);
+		$this->insertPaymentBill();
+		$this->runCancelCommand();
+		$this->cli->seeInShellOutput('Cancellation failed');
+		$this->tester->dontSeeInCollection('log', [
+			'stamp'               => $this->logStamp,
+			'cancellation_status' => ['$exists' => true],
+		]);
+		// No bill should have been touched
+		$this->tester->dontSeeInCollection('bills', [
+			'generated_pg_file_log' => $this->logStamp,
+			'cancelled'             => true,
+		]);
+	}
+
+	public function testRejectedTransactionsBlockCancellation() {
+		$this->insertLogEntry('cancellation_in_progress', ['response_rejected_count' => 1]);
+		$this->insertPaymentBill();
+		$this->runCancelCommand();
+		$this->cli->seeInShellOutput('Cancellation failed');
+		$this->tester->dontSeeInCollection('log', [
+			'stamp'               => $this->logStamp,
+			'cancellation_status' => ['$exists' => true],
+		]);
+		$this->tester->dontSeeInCollection('bills', [
+			'generated_pg_file_log' => $this->logStamp,
+			'cancelled'             => true,
+		]);
+	}
+
+	// ─── Edge cases ───────────────────────────────────────────────────────────
+
+	public function testNoPaymentBillsSucceeds() {
+		$this->insertLogEntry('cancellation_in_progress');
+		// No bills inserted — cancellation should still complete cleanly
+		$this->runCancelCommand();
+		$this->cli->seeInShellOutput('Cancellation worker finished');
+		$this->tester->seeInCollection('log', [
+			'stamp'                        => $this->logStamp,
+			'cancellation_status'          => 'cancelled',
+			'cancellation_cancelled_count' => 0,
+		]);
+	}
+
+	public function testMultiplePaymentBillsCancelled() {
+		$this->insertLogEntry('cancellation_in_progress');
+		$txid1 = $this->insertPaymentBill();
+		$txid2 = $this->insertPaymentBill();
+		$txid3 = $this->insertPaymentBill();
+		$this->runCancelCommand();
+		$this->cli->seeInShellOutput('Cancellation worker finished');
+		$this->tester->seeInCollection('log', [
+			'stamp'                        => $this->logStamp,
+			'cancellation_status'          => 'cancelled',
+			'cancellation_cancelled_count' => 3,
+		]);
+		foreach ([$txid1, $txid2, $txid3] as $txid) {
+			$this->tester->seeInCollection('bills', ['cancel' => $txid]);
+		}
+	}
+
 	// ─── Helpers ─────────────────────────────────────────────────────────────
 
 	protected function insertLogEntry($fileStatus, array $extra = []) {
 		$this->tester->haveInCollection('log', array_merge([
 			'stamp'              => $this->logStamp,
 			'type'               => 'custom_payment_gateway',
-			'affects_bills'      => true,
-			'file_status'        => $fileStatus,
-			'file_name'          => $this->fileName,
+			'affects_bills'       => true,
+			'cancellation_status' => $fileStatus,
+			'file_name'           => $this->fileName,
 			'backed_to'          => [$this->backupDir],
 			'payments_file_type' => 'test_type',
 		], $extra));

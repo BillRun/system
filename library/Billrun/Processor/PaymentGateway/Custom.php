@@ -182,6 +182,7 @@ class Billrun_Processor_PaymentGateway_Custom extends Billrun_Processor_Updater 
 			$cancelledStatuses = [
 				Billrun_Generator_PaymentGateway_Custom_TransactionsRequest::CANCELLED_FILE_STATE,
 				Billrun_Generator_PaymentGateway_Custom_TransactionsRequest::CANCELLATION_IN_PROGRESS_FILE_STATE,
+				Billrun_Generator_PaymentGateway_Custom_TransactionsRequest::CANCELLATION_FAILED_FILE_STATE,
 			];
 			if (!empty($requestLog) && in_array($requestLog['cancellation_status'] ?? '', $cancelledStatuses)) {
 				$message = "Aborting response processing: related request file (stamp: {$this->correlatedValue}) has been cancelled or is being cancelled.";

@@ -49,16 +49,19 @@ class Billrun_Canceller_TransactionsRequestFile {
 			throw new Exception("Log entry not found for stamp: {$this->logStamp}");
 		}
 		if (empty($logEntry['affects_bills'])) {
+			$this->revertCancellationStatus();
 			throw new Exception("Cancellation is only applicable when affects_bills = true (stamp: {$this->logStamp})");
 		}
 		$expectedStatus = Billrun_Generator_PaymentGateway_Custom_TransactionsRequest::CANCELLATION_IN_PROGRESS_FILE_STATE;
 		if (($logEntry['cancellation_status'] ?? '') !== $expectedStatus) {
+			$this->revertCancellationStatus();
 			throw new Exception("Cannot cancel file with cancellation_status '{$logEntry['cancellation_status']}' (stamp: {$this->logStamp})");
 		}
 
 		$approvedCount = $logEntry['response_approved_count'] ?? 0;
 		$rejectedCount = $logEntry['response_rejected_count'] ?? 0;
 		if ($approvedCount > 0 || $rejectedCount > 0) {
+			$this->revertCancellationStatus();
 			throw new Exception(
 				"Cannot cancel file {$this->logStamp}: {$approvedCount} transaction(s) approved and {$rejectedCount} rejected by the bank."
 			);
@@ -70,26 +73,40 @@ class Billrun_Canceller_TransactionsRequestFile {
 			$this->deleteRemote();
 			$this->cancelTransactions();
 			$this->markTransactionsRequestCancelled();
+		} catch (Throwable $th) {
+			$this->handleError($th);
 		} catch (Exception $ex) {
-			// Persist which steps completed so a re-run can resume from where we stopped
-			if (!empty($this->completedSteps)) {
-				$stepsSet = [];
-				foreach ($this->completedSteps as $step) {
-					$stepsSet["cancellation_steps.{$step}"] = true;
-				}
-				$this->log->update(['stamp' => $this->logStamp], ['$set' => $stepsSet]);
-			}
-			$message = "Cancellation failed for file {$this->logStamp}: " . $ex->getMessage();
-			Billrun_Factory::log($message, Zend_Log::ALERT);
-			$this->appendLogError($message);
-			$this->log->update(
-				['stamp' => $this->logStamp],
-				['$set' => ['cancellation_status' => Billrun_Generator_PaymentGateway_Custom_TransactionsRequest::CANCELLATION_FAILED_FILE_STATE]]
-			);
-			throw $ex;
+			$this->handleError($ex);
 		}
 
 		Billrun_Factory::log("Cancellation complete for transactions_request file: {$this->logStamp}", Zend_Log::INFO);
+	}
+
+	protected function revertCancellationStatus() {
+		$this->log->update(
+			['stamp' => $this->logStamp],
+			['$unset' => ['cancellation_status' => '']]
+		);
+	}
+
+	protected function handleError($ex){
+		// Persist which steps completed so a re-run can resume from where we stopped
+
+		if (!empty($this->completedSteps)) {
+			$stepsSet = [];
+			foreach ($this->completedSteps as $step) {
+				$stepsSet["cancellation_steps.{$step}"] = true;
+			}
+			$this->log->update(['stamp' => $this->logStamp], ['$set' => $stepsSet]);
+		}
+		$message = "Cancellation failed for file {$this->logStamp}: " . $ex->getMessage();
+		Billrun_Factory::log($message, Zend_Log::ALERT);
+		$this->appendLogError($message);
+		$this->log->update(
+			['stamp' => $this->logStamp],
+			['$set' => ['cancellation_status' => Billrun_Generator_PaymentGateway_Custom_TransactionsRequest::CANCELLATION_FAILED_FILE_STATE]]
+		);
+		throw $ex;
 	}
 
 	// ─── Steps ───────────────────────────────────────────────────────────────
