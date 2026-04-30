@@ -117,7 +117,6 @@ class Billrun_Generator_PaymentGateway_Csv {
 	
 	protected function writeToFile($str) {
 		$str = iconv('utf-8', $this->encoding . '//TRANSLIT', $str);
-		$primaryResult = null;
 		foreach ($this->backedTo as $dir) {
 			if (empty($dir)) {
 				continue;
@@ -126,17 +125,15 @@ class Billrun_Generator_PaymentGateway_Csv {
 				mkdir($dir, 0777, true);
 			}
 			$filePath = rtrim($dir, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR . $this->file_name;
+			Billrun_Factory::log()->log("Billrun_Generator_PaymentGateway_Csv::writeToFile - writing to $filePath", Zend_Log::DEBUG);
 			$result = file_put_contents($filePath, $str, FILE_APPEND);
-			if ($primaryResult === null) {
-				$primaryResult = $result;
-				if ($result === false) {
-					return false;
-				}
-			} elseif ($result === false) {
-				Billrun_Factory::log()->log("Failed writing chunk to backup path: $filePath", Zend_Log::ALERT);
+			if ($result === false) {
+				Billrun_Factory::log()->log("Billrun_Generator_PaymentGateway_Csv::writeToFile - failed writing to backup path $filePath", Zend_Log::ALERT);
+			} else {
+				Billrun_Factory::log()->log("Billrun_Generator_PaymentGateway_Csv::writeToFile - successfully wrote to $filePath", Zend_Log::DEBUG);
 			}
 		}
-		return $primaryResult;
+		return $result;
 	}
 
 	protected function writeHeaders() {
