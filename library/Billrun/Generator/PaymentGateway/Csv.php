@@ -21,6 +21,7 @@ class Billrun_Generator_PaymentGateway_Csv {
 	protected $file_name;
 	protected $file_path;
 	protected $local_dir;
+	protected $backedTo = [];
 	protected $encoding = 'utf-8';
 	protected $transactionsCounter = 0;
 	protected $row_separator = "line_break";
@@ -41,6 +42,11 @@ class Billrun_Generator_PaymentGateway_Csv {
 		}
 		if (isset($options['file_path'])) {
 			$this->file_path = $options['file_path'];
+		}
+		if (isset($options['backed_to']) && is_array($options['backed_to'])) {
+			$this->backedTo = array_values(array_filter($options['backed_to']));
+		} elseif (!empty($this->local_dir)) {
+			$this->backedTo = [$this->local_dir];
 		}
 		if (isset($options['file_name'])) {
 			$this->file_name = $options['file_name'];
@@ -110,12 +116,27 @@ class Billrun_Generator_PaymentGateway_Csv {
 	}
 	
 	protected function writeToFile($str) {
-        $str = iconv('utf-8', $this->encoding . '//TRANSLIT', $str);
-		if (!file_exists($this->local_dir)) {
-			mkdir($this->local_dir, 0777, true);
+		$str = iconv('utf-8', $this->encoding . '//TRANSLIT', $str);
+		$primaryResult = null;
+		foreach ($this->backedTo as $dir) {
+			if (empty($dir)) {
+				continue;
+			}
+			if (!file_exists($dir)) {
+				mkdir($dir, 0777, true);
+			}
+			$filePath = rtrim($dir, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR . $this->file_name;
+			$result = file_put_contents($filePath, $str, FILE_APPEND);
+			if ($primaryResult === null) {
+				$primaryResult = $result;
+				if ($result === false) {
+					return false;
+				}
+			} elseif ($result === false) {
+				Billrun_Factory::log()->log("Failed writing chunk to backup path: $filePath", Zend_Log::ALERT);
+			}
 		}
-		return file_put_contents($this->file_path, $str, FILE_APPEND);
-		
+		return $primaryResult;
 	}
 
 	protected function writeHeaders() {
