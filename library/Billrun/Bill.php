@@ -910,8 +910,14 @@ abstract class Billrun_Bill {
 					}
 				}
 				$involvedAccounts[] = $aid;
-				if (!empty($options['file_based_charge']) && isset($options['generated_pg_file_log'])) {
-					$rawPayment['generated_pg_file_log'] = $options['generated_pg_file_log'];
+				if (!empty($options['file_based_charge']) && isset($options['log_stamp'])) {
+					$rawPayment['log_stamp'] = $options['log_stamp'];
+				}
+				if (!empty($options['file_based_charge']) && isset($options['process_time'])) {
+					$rawPayment['process_time'] = $options['process_time'];
+				}
+				if (!empty($options['file_based_charge']) && isset($options['file'])) {
+					$rawPayment['file'] = $options['file'];
 				}
 				$payments[] = new $className($rawPayment);
 			}

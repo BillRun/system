@@ -113,8 +113,14 @@ class Billrun_PaymentManager {
 	 * @return Billrun_Bill_Payment
 	 */
 	protected function getPayment($method, $paymentData, $params = []) {
-		if (!empty($params['file_based_charge']) && isset($params['generated_pg_file_log'])) {
-			$paymentData['generated_pg_file_log'] = $params['generated_pg_file_log'];
+		if (!empty($params['file_based_charge']) && isset($params['log_stamp'])) {
+			$paymentData['log_stamp'] = $params['log_stamp'];
+		}
+		if (!empty($params['file_based_charge']) && isset($params['process_time'])) {
+			$paymentData['process_time'] = $params['process_time'];
+		}
+		if (!empty($params['file_based_charge']) && isset($params['file'])) {
+			$paymentData['file'] = $params['file'];
 		}
 
 		$payment = Billrun_Bill_Payment::getInstance($method, array_merge($paymentData, $params));

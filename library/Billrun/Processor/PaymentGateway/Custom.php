@@ -362,7 +362,7 @@ class Billrun_Processor_PaymentGateway_Custom extends Billrun_Processor_Updater 
 			$row_val = Billrun_Util::getIn($row, $field_conf['file_field'], "");
 			$res[$field_conf['field']] = [$field_conf['op'] => ($field_conf['type'] == 'int') ? intval($row_val) : (($field_conf['type'] == 'float') ? floatval($row_val) : $row_val)];
 		}
-		$res['generated_pg_file_log'] = ['$exists' => true];
+		$res['log_stamp'] = ['$exists' => true];
 		return $res;
 	}
 
@@ -392,7 +392,7 @@ class Billrun_Processor_PaymentGateway_Custom extends Billrun_Processor_Updater 
 	protected function getOrigFileBills($fileStamp) {
 		$nonRejectedOrCanceled = Billrun_Bill::getNotRejectedOrCancelledQuery();
 		$query = array(
-			'generated_pg_file_log' => $fileStamp,
+			'log_stamp' => $fileStamp,
 			'confirmation_time' => array('$exists' => false)
 		);
 		$query = array_merge($query, $nonRejectedOrCanceled);

@@ -780,6 +780,10 @@ class ReportModel {
 				$defaultEntityMatch[]['type'] = 'custom_payment_gateway';
 				$defaultEntityMatch[]['payments_file_type'] = 'payments';
 				return $defaultEntityMatch;
+			case 'paymentsReversals':
+				$defaultEntityMatch[]['type'] = 'custom_payment_gateway';
+				$defaultEntityMatch[]['payments_file_type'] = 'reversals';
+				return $defaultEntityMatch;
 			default:
 				return $defaultEntityMatch;
 		}

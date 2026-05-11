@@ -124,7 +124,9 @@ class generateCpRequestFileTest extends \Codeception\Test\Unit
             [
                 'aid' => $bill['aid'],
                 'dir' => 'fc',
-                'generated_pg_file_log' => ['$exists' => true],
+                'log_stamp' => ['$exists' => true],
+                'process_time' => ['$exists' => true],
+                'file' => ['$exists' => true],
                 'pending_covering_amount' => $bill['amount'],
                 'pays.id' => $bill['txid'],
                 'pays.amount' => ['$eq' => $bill['amount']]

@@ -69,12 +69,58 @@ class CustompaymentgatewayController extends ApiController {
 		$this->setSuccess($output, $options);
 	}
 
+	public function generateReversalsFileAction() {
+		$this->allowed();
+		$request = $this->getRequest();
+		Billrun_Factory::log()->log('Custom payment gateway reversals API call with params: ' . print_r($request->getRequest(), 1), Zend_Log::INFO);
+		$options['gateway_name']  = $request->get('payment_gateway');
+		$options['file_type']     = $request->get('file_type');
+		$options['cpg_type']      = 'reversals';
+		$options['log_stamp']     = $request->get('log_stamp');
+		$options['original_txid'] = $request->get('original_txid');
+
+		if (empty($options['log_stamp'])) {
+			return $this->setError("Missing mandatory log_stamp parameter");
+		}
+
+		// params / parameters are not supported for reversals yet - log a notice and ignore.
+		if (!empty($request->get('parameters'))) {
+			Billrun_Factory::log()->log("Reversals API call included 'parameters' which are not supported for reversals - ignoring.", Zend_Log::NOTICE);
+		}
+		$options['params'] = [];
+		$options['params']['created_by'] = Billrun_Factory::user() ? Billrun_Factory::user()->getUsername() : null;
+
+		if (($res1 = $this->validateOptions($options)) !== true) {
+			return $this->setError("Input validation didn't pass for custom params - " . $res1);
+		}
+
+		$cmd = 'php ' . APPLICATION_PATH . '/public/index.php ' . Billrun_Util::getCmdEnvParams()
+			 . ' --generate --type ' . $options['cpg_type']
+			 . ' payment_gateway=' . $options['gateway_name']
+			 . ' file_type=' . $options['file_type']
+			 . ' log_stamp=' . $options['log_stamp'];
+		if (!empty($options['original_txid'])) {
+			$cmd .= ' original_txid=' . $options['original_txid'];
+		}
+		try {
+			$success = Billrun_Util::forkProcessCli($cmd);
+		} catch (Exception $ex) {
+			return $this->setError('Error: ' . $ex->getMessage());
+		}
+		Billrun_Factory::log('Finished ' . $options['cpg_type'] . ' custom payment gateway request.', Zend_Log::DEBUG);
+		$output = array(
+			'status' => "Done",
+			'details' => array(),
+		);
+		$this->setSuccess($output, $options);
+	}
+
 	protected function getPermissionLevel() {
 		return Billrun_Traits_Api_IUserPermissions::PERMISSION_WRITE;
 	}
 
 	protected function validateOptions($options) {
-		$validation_excluded_params = ['aids', 'invoices', 'exclude_accounts', 'billrun_key', 'min_invoice_date', 'mode', 'pay_mode'];
+		$validation_excluded_params = ['aids', 'invoices', 'exclude_accounts', 'billrun_key', 'min_invoice_date', 'mode', 'pay_mode', 'log_stamp', 'original_txid'];
 		if (isset($options['pay_mode']) && !in_array($options['pay_mode'], ['one_payment', 'multiple_payments'])) {
 			return "pay_mode parameter's value isn't valid";
 		}

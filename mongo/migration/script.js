@@ -2237,6 +2237,23 @@ var invoiceTemplate = {
 lastConfig['subscribers'] = addFieldToConfig(lastConfig['subscribers'], invoiceTemplate, 'account');
 });
 
+// BRCD-3491 - rename bills.generated_pg_file_log -> bills.log_stamp.
+// Idempotent: if log_stamp already exists on a doc, do not overwrite; always unset the old field.
+runOnce(lastConfig, 'BRCD-3491', function () {
+    db.bills.find({ generated_pg_file_log: { $exists: true } }).forEach(function (doc) {
+        var update = { $unset: { generated_pg_file_log: '' } };
+        if (typeof doc.log_stamp === 'undefined' || doc.log_stamp === null) {
+            update.$set = { log_stamp: doc.generated_pg_file_log };
+        }
+        db.bills.updateOne({ _id: doc._id }, update);
+    });
+});
+
+// BRCD-5287 - bills index on log_stamp (Reversals CPF queries).
+runOnce(lastConfig, 'BRCD-5287', function () {
+    db.bills.createIndex({ 'log_stamp': 1 }, { unique: false, sparse: true, background: true });
+});
+
 db.config.insertOne(lastConfig);
 
 db.lines.createIndex({ 'aid': 1, 'billrun': 1, 'urt': 1 }, { unique: false, sparse: false, background: true });
