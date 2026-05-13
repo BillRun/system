@@ -25,6 +25,7 @@ class generateCpReversalsFileTest extends \Codeception\Test\Unit
         $moduleContainer = new ModuleContainer(new \Codeception\Lib\Di(), []);
         $this->cli = new Cli($moduleContainer);
         $this->configModel = new ConfigModel();
+        $this->insertTestGatewaySettings();
     }
 
     protected function _after() {
@@ -63,7 +64,6 @@ class generateCpReversalsFileTest extends \Codeception\Test\Unit
     public function testReversalsSubsetFilter() {
         $this->setRelevantData();
         $second = $this->seedAdditionalAccountWithBill();
-        $this->insertTestGatewaySettings();
         $this->sendGenerateRequestFileCommand();
         $this->captureGeneratedLogStamp();
         $this->confirmGeneratedBills();
@@ -105,7 +105,6 @@ class generateCpReversalsFileTest extends \Codeception\Test\Unit
         $this->setRelevantData();
         $second = $this->seedAdditionalAccountWithBill(20);
         $third = $this->seedAdditionalAccountWithBill(30);
-        $this->insertTestGatewaySettings();
         $this->sendGenerateRequestFileCommand();
         $this->captureGeneratedLogStamp();
         $this->confirmGeneratedBills();
@@ -192,7 +191,6 @@ class generateCpReversalsFileTest extends \Codeception\Test\Unit
      */
     public function testReversalsAbortsWhenNotConfirmed() {
         $this->setRelevantData();
-        $this->insertTestGatewaySettings();
         $this->sendGenerateRequestFileCommand();
         $this->captureGeneratedLogStamp();
         // intentionally do NOT confirm the bill
@@ -211,26 +209,139 @@ class generateCpReversalsFileTest extends \Codeception\Test\Unit
      */
     public function testReversalsAbortsWhenNoBillsMatch() {
         $this->setRelevantData();
-        $this->insertTestGatewaySettings();
         $bogusLogStamp = str_repeat('0', 32);
         $this->sendGenerateReversalsCommand($bogusLogStamp);
         $this->cli->seeInShellOutput('Source transactions_request log file with stamp ' . $bogusLogStamp);
+    }
+
+    /**
+     * Abort when the source transactions_request log file is in the `assume_approved` state —
+     * reversals are not applicable for that file_status.
+     */
+    public function testReversalsAbortsWhenSourceFileIsAssumeApproved() {
+        $this->setUpAccountAndConfirmedBill();
+        // Flip the source log record's file_status to assume_approved.
+        Billrun_Factory::db()->logCollection()->update(
+            [
+                'source' => 'custom_payment_files',
+                'stamp' => $this->generated_log_stamp,
+                'payments_file_type' => 'transactions_request',
+            ],
+            ['$set' => ['file_status' => Billrun_Generator_PaymentGateway_Custom_TransactionsRequest::ASSUME_APPROVED_FILE_STATE]]
+        );
+        $txidA = $this->getRequestBillTxid();
+        $this->sendGenerateReversalsCommand($this->generated_log_stamp);
+        $this->cli->seeInShellOutput('Reversals are not applicable on assume_approved transactions_request file');
+        $this->tester->verifyCollectionRecord('bills', [
+            'aid' => $this->tested_bill['aid'],
+            'txid' => $txidA,
+            'cancelled' => ['$ne' => true],
+        ]);
+    }
+
+    /**
+     * Two bills under the same log_stamp where one is not confirmed; reversal with log_stamp only
+     * must silently skip the unconfirmed one and reverse just the confirmed one.
+     */
+    public function testReversalsLogStampOnlySkipsUnconfirmed() {
+        $this->setRelevantData();
+        $second = $this->seedAdditionalAccountWithBill();
+        $this->sendGenerateRequestFileCommand();
+        $this->captureGeneratedLogStamp();
+        // Confirm only account A's request bill; B stays waiting_for_confirmation.
+        $this->confirmGeneratedBills($this->tested_account['aid']);
+        $txidA = $this->getRequestBillTxid();
+        $txidB = $this->getRequestBillTxid($second['account']['aid']);
+        $this->sendGenerateReversalsCommand($this->generated_log_stamp);
+        $this->tester->verifyCollectionRecord('bills', [
+            'aid' => $this->tested_bill['aid'],
+            'txid' => $txidA,
+            'cancelled' => true,
+        ]);
+        $this->tester->verifyCollectionRecord('bills', [
+            'aid' => $second['account']['aid'],
+            'txid' => $txidB,
+            'cancelled' => ['$ne' => true],
+        ]);
+    }
+
+    /**
+     * Same setup (one unconfirmed) but original_txid explicitly includes the unconfirmed one:
+     * strict abort — NEITHER bill must be cancelled, and the strict-abort message must appear.
+     */
+    public function testReversalsAbortsWhenOriginalTxidIncludesUnconfirmed() {
+        $this->setRelevantData();
+        $second = $this->seedAdditionalAccountWithBill();
+        $this->sendGenerateRequestFileCommand();
+        $this->captureGeneratedLogStamp();
+        $this->confirmGeneratedBills($this->tested_account['aid']);
+        $txidA = $this->getRequestBillTxid();
+        $txidB = $this->getRequestBillTxid($second['account']['aid']);
+        $this->sendGenerateReversalsCommand($this->generated_log_stamp, $txidA . ',' . $txidB);
+        $this->cli->seeInShellOutput('Reversals strict abort');
+        $this->tester->verifyCollectionRecord('bills', [
+            'aid' => $this->tested_bill['aid'],
+            'txid' => $txidA,
+            'cancelled' => ['$ne' => true],
+        ]);
+        $this->tester->verifyCollectionRecord('bills', [
+            'aid' => $second['account']['aid'],
+            'txid' => $txidB,
+            'cancelled' => ['$ne' => true],
+        ]);
+    }
+
+    /**
+     * original_txid contains a txid from a DIFFERENT log_stamp (foreign to the supplied log_stamp):
+     * strict abort — NEITHER bill must be cancelled.
+     */
+    public function testReversalsAbortsWhenOriginalTxidFromDifferentLogStamp() {
+        // Batch 1: account A → log_stamp1, confirmed.
+        $this->setRelevantData();
+        $this->sendGenerateRequestFileCommand();
+        $this->captureGeneratedLogStamp();
+        $logStamp1 = $this->generated_log_stamp;
+        $this->confirmGeneratedBills();
+        $txidA = $this->getRequestBillTxid();
+        // Batch 2: account B → log_stamp2, confirmed.
+        $second = $this->seedAdditionalAccountWithBill();
+        $this->sendGenerateRequestFileCommand();
+        $this->captureGeneratedLogStamp($second['account']['aid']);
+        $this->confirmGeneratedBills();
+        $txidB = $this->getRequestBillTxid($second['account']['aid']);
+        $this->assertNotEquals($logStamp1, $this->generated_log_stamp, 'Second generate must produce a distinct log_stamp');
+        // Reverse against log_stamp1 but include txidB (which belongs to log_stamp2).
+        $this->sendGenerateReversalsCommand($logStamp1, $txidA . ',' . $txidB);
+        $this->cli->seeInShellOutput('Reversals strict abort');
+        $this->tester->verifyCollectionRecord('bills', [
+            'aid' => $this->tested_bill['aid'],
+            'txid' => $txidA,
+            'cancelled' => ['$ne' => true],
+        ]);
+        $this->tester->verifyCollectionRecord('bills', [
+            'aid' => $second['account']['aid'],
+            'txid' => $txidB,
+            'cancelled' => ['$ne' => true],
+        ]);
     }
 
     /* ---------- helpers ---------- */
 
     protected function setUpAccountAndConfirmedBill() {
         $this->setRelevantData();
-        $this->insertTestGatewaySettings();
         $this->sendGenerateRequestFileCommand();
         $this->captureGeneratedLogStamp();
         $this->confirmGeneratedBills();
     }
 
-    protected function confirmGeneratedBills() {
+    protected function confirmGeneratedBills($aid = null) {
+        $criteria = ['log_stamp' => $this->generated_log_stamp, 'cancel' => ['$exists' => false]];
+        if (!is_null($aid)) {
+            $criteria['aid'] = $aid;
+        }
         $bills = Billrun_Factory::db()->billsCollection();
         $bills->update(
-            ['log_stamp' => $this->generated_log_stamp, 'cancel' => ['$exists' => false]],
+            $criteria,
             ['$set' => ['waiting_for_confirmation' => false, 'confirmation_time' => new Mongodloid_Date()]],
             ['multiple' => true]
         );
@@ -277,9 +388,9 @@ class generateCpReversalsFileTest extends \Codeception\Test\Unit
         return $this->tester->sendGenerateReversalsCommand($this->cli, self::TEST_GATEWAY, self::TEST_REVERSALS_FILE_TYPE, $logStamp, $originalTxid);
     }
 
-    protected function captureGeneratedLogStamp() {
+    protected function captureGeneratedLogStamp($aid = null) {
         $bill = Billrun_Factory::db()->billsCollection()->query([
-            'aid' => $this->tested_account['aid'],
+            'aid' => $aid ?: $this->tested_account['aid'],
             'dir' => 'fc',
             'log_stamp' => ['$exists' => true],
         ])->cursor()->current();
@@ -317,6 +428,9 @@ class generateCpReversalsFileTest extends \Codeception\Test\Unit
         }
         $this->configModel->setConfig($current_conf);
         Billrun_Config::getInstance()->loadDbConfig();
+        $instances = new ReflectionProperty('Billrun_Base', 'instance');
+        $instances->setAccessible(true);
+        $instances->setValue(null, []);
     }
 
     public function getSampleConfiguration() {
