@@ -65,6 +65,12 @@ class debtCollectionPlugin extends Billrun_Plugin_BillrunPluginBase {
 			$this->collection->collect(array($bill['aid']), 'enter_collection');
 		}
 	}
+
+	public function afterReversals($bill) {
+		if ($this->options['immediateEnter']) {
+			$this->collection->collect(array($bill['aid']), 'enter_collection');
+		}
+	}
 	
 	public function cronHour() {
 		if ($this->cronFrequency == 'hourly') {

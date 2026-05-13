@@ -142,6 +142,7 @@ class Billrun_Generator_PaymentGateway_Custom_Reversals extends Billrun_Generato
 					$lineParams['card_expiration'] = $paymentParams['card_expiration'];
 				}
 				$lineParams['amount'] = $paymentParams['amount'];
+				$lineParams['_original_payment_request'] = $raw;
 
 				$extraFields = $this->getCustomPaymentGatewayFields();
 				$mergeToExistingArrayFields = array('cpg_name', 'cpg_type', 'cpg_file_type');
@@ -161,6 +162,9 @@ class Billrun_Generator_PaymentGateway_Custom_Reversals extends Billrun_Generato
 					$bill->markCancelled();
 					$bill->detachPaidBills();
 					$bill->save();
+					Billrun_Factory::dispatcher()->trigger('afterReversals', array($bill->getRawData()));
+
+					
 				}
 				if (!empty($line)) {
 					$this->data[] = $line;

@@ -2259,7 +2259,6 @@ runOnce(lastConfig, 'BRCD-5278', function () {
 });
 
 // BRCD-3491 - rename bills.generated_pg_file_log -> bills.log_stamp.
-// Idempotent: if log_stamp already exists on a doc, do not overwrite; always unset the old field.
 runOnce(lastConfig, 'BRCD-3491', function () {
     db.bills.find({ generated_pg_file_log: { $exists: true } }).forEach(function (doc) {
         var update = { $unset: { generated_pg_file_log: '' } };
