@@ -29,6 +29,7 @@ class Billrun_Processor_PaymentGateway_Custom_TransactionsResponse extends Billr
 	
 	protected function updatePayments($row, $payment, $currentProcessor) {
 		$customFields = $this->getCustomPaymentGatewayFields($row);
+		$this->setTransactionsFields($row,  $currentProcessor);
 		$payment->setExtraFields(array_merge(['pg_response' => $this->billSavedFields], $customFields), array_keys($customFields));
 		$fileStatus = isset($currentProcessor['file_status']) ? $currentProcessor['file_status'] : null;
 		$paymentResponse = (empty($fileStatus) || ($fileStatus == 'mixed')) ? $this->getPaymentResponse($row, $currentProcessor) : $this->getResponseByFileStatus($fileStatus);
@@ -119,18 +120,19 @@ class Billrun_Processor_PaymentGateway_Custom_TransactionsResponse extends Billr
 		if (!empty($stamp) && !isset($this->requestLogStamps[$stamp])) {
 			$this->requestLogStamps[$stamp] = ['confirmed' => 0, 'rejected' => 0];
 		}
-		if ($response['stage'] == "Completed") { // payment succeeded
+		if ($response['stage'] == "Completed") { // payment succeeded 
                         if ($payment->isPendingPayment()){
 				$payment->setUrt($urt);
                             $payment->setPending(false);
                             $payment->updateConfirmation();
                             $payment->setPaymentStatus($response, $this->gatewayName);
-                            $this->informationArray['transactions']['confirmed']++;
+							$payment->setExtraFields($this->transactionsFields['success'], ['vendor_response', 'payment_method']);
+                            $this->informationArray['transactions']['confirmed']++;			    
                             $this->informationArray['total_confirmed_amount']+=$payment->getAmount();
 			    if (!empty($stamp)) {
 				    $this->requestLogStamps[$stamp]['confirmed']++;
-			    }
-                            Billrun_Factory::log('Confirming transaction ' . $payment->getId() , Zend_Log::INFO);
+			    }                            
+   			    Billrun_Factory::log('Confirming transaction ' . $payment->getId() , Zend_Log::INFO);
                         }else{
                             Billrun_Factory::log('Transaction ' . $payment->getId() . ' already confirmed', Zend_Log::NOTICE);
                         }
@@ -142,15 +144,16 @@ class Billrun_Processor_PaymentGateway_Custom_TransactionsResponse extends Billr
 				$rejection = $payment->getRejectionPayment($response);
 				$rejection->setUrt($urt);
 				$rejection->setConfirmationStatus(false);
+				$rejection->setExtraFields($this->transactionsFields['rejection'],['vendor_response', 'payment_method']);
 				$rejection->save();
 				$payment->markRejected();
 				$payment->setUrt($urt);
 				$payment->updatePastRejectionsOnProcessingFiles();
 				$this->informationArray['transactions']['rejected']++;
 				$this->informationArray['total_rejected_amount']+=$payment->getAmount();
-			if (!empty($stamp)) {
-				$this->requestLogStamps[$stamp]['rejected']++;
-			}
+				if (!empty($stamp)) {
+					$this->requestLogStamps[$stamp]['rejected']++;
+				}
 				Billrun_Factory::dispatcher()->trigger('afterRejection', array($payment->getRawData()));
 			} else {
 				$message = 'Transaction ' . $payment->getId() . ' already rejected';
@@ -179,4 +182,46 @@ class Billrun_Processor_PaymentGateway_Custom_TransactionsResponse extends Billr
 		return static::$type;
 	}
 
+	protected function setTransactionsFields($row, $currentProcessor){
+		$this->transactionsFields = [];
+		$transactionsFieldsStructure = [
+			'response_code_field' => [
+				'default_path' => 'response_code',
+				'billPaths' => ['rejection_code', 'vendor_response.code'],
+				'type' => ['rejection']
+			],
+			'four_digits_field' => [
+				'default_path' => 'four_digits',
+				'billPaths' => ['payment_method.last_four_digits'],
+				"substring" => [
+					"offset" => -4,
+					"length" => 4,
+				]
+
+			],
+			'card_expiration_field' => [
+				'default_path' => 'card_expiration',
+				'billPaths' => ['payment_method.expiration_date']
+			],
+			'voucher_number_field'=> [
+				'default_path' => 'voucher_number',
+				'billPaths' => ['vendor_response.payment_identifier']
+			],
+		];
+		foreach ($transactionsFieldsStructure as $field => $structure) {
+			$path = $currentProcessor['processor'][$field] ?? $structure['default_path'];
+			$value = Billrun_Util::getIn($row, $path);
+			if(isset($value)){
+				$value = Billrun_Util::formattingValue($structure, $value);
+				$types = $structure['type'] ?? ['rejection', 'success'];
+				foreach ($types as $type) {
+					foreach ($structure['billPaths'] as $billPath) {
+						Billrun_Util::setIn($this->transactionsFields, [$type , $billPath], $value);
+					}
+				}
+			}else{
+				Billrun_Factory::log("Missing value for $path in the file response" , Zend_Log::DEBUG);
+			}
+		}
+	}
 }

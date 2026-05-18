@@ -116,8 +116,8 @@ export const cancelTransactionsRequestFile = (logStamp, paymentGateway) => (disp
     });
 }
 
-export const sendTransactionsReceiveFile = (paymentGateway, fileType, file, paymentsFileType) => (dispatch) => {
-  const query = sendTransactionsReceiveFileQuery(paymentGateway, fileType, file, paymentsFileType);
+export const sendTransactionsReceiveFile = (paymentGateway, fileType, file, paymentsFileType, source) => (dispatch) => {
+  const query = sendTransactionsReceiveFileQuery(paymentGateway, fileType, file, paymentsFileType, source);
   const successMessage = 'Transaction response file was successfully uploaded';
   return apiBillRun(query)
     .then(success => dispatch(apiBillRunSuccessHandler(success, successMessage)))
