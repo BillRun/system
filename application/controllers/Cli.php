@@ -75,7 +75,9 @@ class CliController extends Yaf_Controller_Abstract {
 				'compute' => 'Compute',
 				'worker' => 'Worker',
 				'send_file' => 'Send files to the configured remote directory',
-				'cancel_transactions_request_file' => 'Cancel a transactions request file'
+				'dbinit' => 'Run db initialization and migration',
+				'dbmigrate' => 'Run db migration',
+				'cancel_transactions_request_file' => 'Cancel a transactions request file'			
 			);
 
 			$this->options = new Zend_Console_Getopt($input);
