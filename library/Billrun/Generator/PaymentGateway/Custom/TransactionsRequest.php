@@ -39,19 +39,20 @@ class Billrun_Generator_PaymentGateway_Custom_TransactionsRequest extends Billru
 	protected $backedTo = [];
 	protected $locked_aid_bills_to_recharge = [];
 	protected $locked_aids_to_recharge = [];
+	protected $defaultLocalDir;
 
 	public function __construct($options) {
 		parent::__construct($options);
 		$this->fileNameParams = isset($this->configByType['filename_params']) ? $this->configByType['filename_params'] : '';
 		$this->fileNameStructure = isset($this->configByType['filename']) ? $this->configByType['filename'] : '';
 		$this->initChargeOptions($options);
-		$defaultLocalDir = Billrun_Util::getBillRunSharedFolderPath(Billrun_Factory::config()->getConfigValue($this->getType() . '.backup_path', './backups/' . $this->getType()));
+		$this->defaultLocalDir = Billrun_Util::getBillRunSharedFolderPath(Billrun_Factory::config()->getConfigValue($this->getType() . '.backup_path', './backups/' . $this->getType()));
 		// Default local dir cannot be overridden by the user — it is always backed up to
 		if (!empty($this->configByType['export']['export_directory'])) {
 			$this->localDir = $this->configByType['export']['export_directory'];
-			$this->backedTo[] = $defaultLocalDir;
+			$this->backedTo[] = $this->defaultLocalDir;
 		} else {
-			$this->localDir = $defaultLocalDir;
+			$this->localDir = $this->defaultLocalDir;
 		}
 		// User may supply an additional backup path on top of the default
 		$this->additionalBackupPath = !empty($options['backup_path'])
@@ -110,6 +111,16 @@ class Billrun_Generator_PaymentGateway_Custom_TransactionsRequest extends Billru
 	}
 
 	public function load() {
+		if (!is_dir($this->defaultLocalDir)) {
+			mkdir($this->defaultLocalDir, 0755, true);
+		}
+		if (!is_writable($this->defaultLocalDir)) {
+			$message = "Local Directory : " . $this->defaultLocalDir . " is not writable";
+			Billrun_Factory::log($message, Zend_Log::ALERT);
+			$this->logFile->updateLogFileField('errors', $message);
+			$this->logFile->saveLogFileFields();
+			throw new Exception($message);
+		}
 		if (!$this->validateExtraParams()) {
 			$message = "Parameters not validated for file type " . $this->configByType['file_type'] . '. No file was generated.';
 			$this->logFile->updateLogFileField('errors', $message);
