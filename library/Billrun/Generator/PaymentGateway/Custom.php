@@ -61,6 +61,12 @@ abstract class Billrun_Generator_PaymentGateway_Custom {
         $this->fileGenerator->setDataRows($this->data);
         $this->fileGenerator->setTrailerRows($this->trailers);
         $this->fileGenerator->generate();
+        if (method_exists($this->fileGenerator, 'getXSDValidationErrors')) {
+            foreach ($this->fileGenerator->getXSDValidationErrors() as $validationError) {
+                Billrun_Factory::log($validationError, Zend_Log::ERR);
+                $this->logFile->updateLogFileField('errors', $validationError);
+            }
+        }
         $this->logFile->updateLogFileField('transactions', $this->fileGenerator->getTransactionsCounter());
 		$this->logFile->updateLogFileField('process_time', new Mongodloid_Date($this->now));
         $this->logFile->saveLogFileFields();
@@ -208,6 +214,8 @@ abstract class Billrun_Generator_PaymentGateway_Custom {
         $options['file_type'] = $this->configByType['file_type'];
         $options['local_dir'] = $this->localDir;
 		$options['row_separator'] = Billrun_Util::getIn($this->configByType['generator'], 'row_separator', 'line_break');
+        $options['gateway_name'] = $this->gatewayName;
+        $options['cpf_type'] = static::$type;
         return $options;
     }
 
