@@ -89,25 +89,13 @@ if test -d "/plugin/docker/billrun-docker/mockup-servers/crm_data/plugins/"; the
 fi
 
 if test -d "/plugin/conf/PaymentGateways/"; then
-     for gateway_dir in /plugin/conf/PaymentGateways/*/
+     cd /plugin/conf/PaymentGateways/
+     for xsd_src in */*/*/xsd/*.xsd
      do
-          [ -d "$gateway_dir" ] || continue
-          gateway=$(basename "$gateway_dir")
-          for cpf_type_dir in /plugin/conf/PaymentGateways/$gateway/*/
-          do
-               [ -d "$cpf_type_dir" ] || continue
-               cpf_type=$(basename "$cpf_type_dir")
-               for file_type_dir in /plugin/conf/PaymentGateways/$gateway/$cpf_type/*/
-               do
-                    [ -d "$file_type_dir" ] || continue
-                    file_type=$(basename "$file_type_dir")
-                    if test -d "/plugin/conf/PaymentGateways/$gateway/$cpf_type/$file_type/xsd/"; then
-                         mkdir -p "/billrun/conf/PaymentGateways/$gateway/$cpf_type/$file_type/"
-                         rm -rf "/billrun/conf/PaymentGateways/$gateway/$cpf_type/$file_type/xsd"
-                         ln -s "/plugin/conf/PaymentGateways/$gateway/$cpf_type/$file_type/xsd" "/billrun/conf/PaymentGateways/$gateway/$cpf_type/$file_type/xsd"
-                    fi
-               done
-          done
+          [ -f "$xsd_src" ] || continue
+          mkdir -p "/billrun/conf/PaymentGateways/$(dirname "$xsd_src")"
+          rm -f "/billrun/conf/PaymentGateways/$xsd_src"
+          ln -s "/plugin/conf/PaymentGateways/$xsd_src" "/billrun/conf/PaymentGateways/$xsd_src"
      done
 fi
 
