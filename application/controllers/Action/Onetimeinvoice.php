@@ -453,7 +453,9 @@ class OnetimeinvoiceAction extends ApiAction {
 	}
 
 	protected function parseCredit($credit_row) {
-		$credit_row['rand'] = rand(1, 1000000);
+		if (Billrun_Factory::config()->getConfigValue('billrun.immediate_invoice.allow_duplicate_credit_cdrs', 0)) {
+			$credit_row['rand'] = rand(1, 1000000);
+		}
 		$ret = $this->validateCDRFields($credit_row);
 		$ret['source'] = 'credit';
 		$ret['stamp'] = Billrun_Util::generateArrayStamp($credit_row);
@@ -481,12 +483,6 @@ class OnetimeinvoiceAction extends ApiAction {
 
 	protected function processCDR($cdr, $inMemory = false) {
 		Billrun_Factory::log("Process of credit starting", Zend_Log::INFO);
-		$options = array(
-			'type' => 'Credit',
-			'parser' => 'none',
-			'rand' => $cdr['rand'],
-			'in_memory' => $inMemory,
-		);
 		$processor = $this->getProcessorForCDR($cdr, $inMemory);
 		$processor->addDataRow($cdr);
 		if ($processor->process() === false) {
@@ -501,7 +497,6 @@ class OnetimeinvoiceAction extends ApiAction {
 		$options = [
 			'type' => 'Credit',
 			'parser' => 'none',
-			'rand' => $cdr['rand'],
 			'in_memory' => $inMemoryProcessing,
 		];
 		return Billrun_Processor::getInstance($options);
