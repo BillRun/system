@@ -32,6 +32,12 @@ class OnetimeinvoiceAction extends ApiAction {
 	 */
 	protected $processsedCdrs = array();
 
+	/**
+	 * stamps of cdrs that this request actually inserted to the lines collection
+	 * @var array
+	 */
+	protected $storedCdrStamps = array();
+
 	public function execute($arg = null) {
 		$this->allowed();
 
@@ -153,7 +159,7 @@ class OnetimeinvoiceAction extends ApiAction {
 			$aggregator->aggregate();
 		} catch (\Exception $e) {
 			Billrun_Factory::log("Aggregation failed. Rolling back CDRs.", Zend_Log::ERR);
-			$stampsToDelete = array_column($this->processsedCdrs, 'stamp');
+			$stampsToDelete = $this->storedCdrStamps;
 			if (!empty($stampsToDelete)) {
 				Billrun_Factory::db()->linesCollection()->remove([
 					'stamp' => ['$in' => $stampsToDelete]
@@ -489,6 +495,7 @@ class OnetimeinvoiceAction extends ApiAction {
 			$this->setError('Processing Error for CDR' . json_encode($cdr));
 			return FALSE;
 		}
+		$this->storedCdrStamps = array_merge($this->storedCdrStamps, array_column($processor->getStoredLines(), 'stamp'));
 		Billrun_Factory::log("Process of credit ended", Zend_Log::INFO);
 		return current($processor->getAllLines());
 	}

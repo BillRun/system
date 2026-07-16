@@ -757,6 +757,14 @@ abstract class Billrun_Processor extends Billrun_Base {
 	public function getAllLines() {
 		return $this->data['data'] + $this->doNotSaveLines;
 	}
+
+	/**
+	 * Get the lines that were actually stored to DB.
+	 * @return array
+	 */
+	public function getStoredLines() {
+		return isset($this->data['stored_data']) ? $this->data['stored_data'] : array();
+	}
 	
 	/**
 	 * ignore "garbage" line (by adding "skip_calc" attribute)
