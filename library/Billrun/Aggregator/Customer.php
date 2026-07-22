@@ -175,6 +175,12 @@ class Billrun_Aggregator_Customer extends Billrun_Cycle_Aggregator {
 	 */
         public $merge_credit_installments;
 
+	/**
+	 * Lines passed in-memory, used instead of reading them back from the DB.
+	 * @var array
+	 */
+	protected $inMemoryLines = null;
+
 	public function __construct($options = array()) {
 		$this->isValid = false;
 		parent::__construct($options);
@@ -208,6 +214,7 @@ class Billrun_Aggregator_Customer extends Billrun_Cycle_Aggregator {
 		$this->forceAccountIds =(array) Billrun_Util::getFieldVal($options['aggregator']['force_accounts'],  Billrun_Util::getFieldVal($options['force_accounts'],$this->forceAccountIds));
 		$this->fakeCycle = Billrun_Util::getFieldVal($options['aggregator']['fake_cycle'], Billrun_Util::getFieldVal($options['fake_cycle'], $this->fakeCycle));
 		$this->ignoreCdrs = Billrun_Util::getFieldVal($options['aggregator']['ignore_cdrs'], Billrun_Util::getFieldVal($options['ignore_cdrs'], $this->ignoreCdrs));
+		$this->inMemoryLines = Billrun_Util::getFieldVal($options['lines'], null);
 		$this->allowPrematureRun = $config->getConfigValue('cycle.allow_premature_run', false);
 		
 		if($this->multiDayCycleMode = $config->isMultiDayCycle()) {
@@ -268,6 +275,23 @@ class Billrun_Aggregator_Customer extends Billrun_Cycle_Aggregator {
 
 	public function getCycle() {
 		return new Billrun_DataTypes_CycleTime($this->getStamp());
+	}
+
+	/**
+	 * Get the lines that were passed to the aggregator in-memory.
+	 * @param array $sids sids to filter by, empty array to get all lines
+	 * @return array of lines, or null if no lines were passed
+	 */
+	public function getInMemoryLines($sids = []) {
+		if (empty($this->inMemoryLines)) {
+			return null;
+		}
+		if (empty($sids)) {
+			return $this->inMemoryLines;
+		}
+		return array_filter($this->inMemoryLines, function ($line) use ($sids) {
+			return in_array($line['sid'], $sids);
+		});
 	}
 
 	public function getPlans($account=null, $subscriber=null) {

@@ -146,6 +146,7 @@ class OnetimeinvoiceAction extends ApiAction {
 					'force_accounts' => [$this->aid],
 					'invoice_subtype' => Billrun_Util::getFieldVal($chargingOptions['request']['type'], $this->calcInvoiceSubType()),
 					'affected_sids' => $chargingOptions['affectedSids'],
+					'lines' => $this->processsedCdrs,
 					'uf' => $chargingOptions['uf'],
 					'note' => $chargingOptions['note'],
 					'adjusts' => $chargingOptions['adjusts']]);
@@ -314,6 +315,7 @@ class OnetimeinvoiceAction extends ApiAction {
 					'force_accounts' => [$this->aid],
 					'invoice_subtype' => Billrun_Util::getFieldVal($chargingOptions['request']['type'], $this->calcInvoiceSubType()),
 					'affected_sids' => $chargingOptions['affectedSids'],
+					'lines' => $this->processsedCdrs,
 					'uf' => $chargingOptions['uf'],
 					'note' => $chargingOptions['note'],
 					'adjusts' => $chargingOptions['adjusts']]);
