@@ -94,16 +94,31 @@ class CustompaymentgatewayController extends ApiController {
 			return $this->setError("Input validation didn't pass for custom params - " . $res1);
 		}
 
-		$cmd = 'php ' . APPLICATION_PATH . '/public/index.php ' . Billrun_Util::getCmdEnvParams()
-			 . ' --generate --type ' . $options['cpg_type']
-			 . ' payment_gateway=' . $options['gateway_name']
-			 . ' file_type=' . $options['file_type']
-			 . ' log_stamp=' . $options['log_stamp'];
-		if (!empty($options['original_txid'])) {
-			$cmd .= ' original_txid=' . $options['original_txid'];
-		}
 		try {
-			$success = Billrun_Util::forkProcessCli($cmd);
+			if (Billrun_Jobsmanager::getInstance()->isWorkerEnabled()) {
+				$jobConfig = [
+					'type' => $options['cpg_type'],
+					'payment_gateway' => $options['gateway_name'],
+					'file_type' => $options['file_type'],
+					'log_stamp' => $options['log_stamp'],
+				];
+				if (!empty($options['original_txid'])) {
+					$jobConfig['original_txid'] = $options['original_txid'];
+				}
+				if (Billrun_Jobsmanager::getInstance()->push('Generate', $jobConfig) === false) {
+					return $this->setError('Error: ' . Billrun_Jobsmanager::getInstance()->getLastError());
+				}
+			} else {
+				$cmd = 'php ' . APPLICATION_PATH . '/public/index.php ' . Billrun_Util::getCmdEnvParams()
+					 . ' --generate --type ' . $options['cpg_type']
+					 . ' payment_gateway=' . $options['gateway_name']
+					 . ' file_type=' . $options['file_type']
+					 . ' log_stamp=' . $options['log_stamp'];
+				if (!empty($options['original_txid'])) {
+					$cmd .= ' original_txid=' . $options['original_txid'];
+				}
+				Billrun_Util::forkProcessCli($cmd);
+			}
 		} catch (Exception $ex) {
 			return $this->setError('Error: ' . $ex->getMessage());
 		}

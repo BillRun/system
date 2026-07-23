@@ -50,7 +50,7 @@ class Billrun_Generator_PaymentGateway_Custom_Reversals extends Billrun_Generato
 		$customersAids = array_unique(array_map(function ($b) { return $b['aid']; }, $matched));
 		$account = Billrun_Factory::account();
 		$accountQuery = array('aid' => array('$in' => array_values($customersAids)));
-		$accounts = $account->loadAccountsForQuery($accountQuery);
+		$accounts = $account->loadAccountsForQuery($accountQuery);//should be loadAccountsByAidsWithBatches (after BRCD-5167 merged)
 		$accountsInArray = array();
 		if (is_array($accounts)) {
 			foreach ($accounts as $a) {
@@ -72,12 +72,18 @@ class Billrun_Generator_PaymentGateway_Custom_Reversals extends Billrun_Generato
 					break;
 				}
 				if (!isset($accountsInArray[$raw['aid']])) {
-					throw new Exception("Account not found for aid " . $raw['aid'] . " when generating reversal for txid " . $raw['txid']);
+					$message = "Account not found for aid " . $raw['aid'] . " when generating reversal for txid " . $raw['txid'] . ". Skipping this reversal..";
+					Billrun_Factory::log($message, Zend_Log::ALERT);
+					$this->logFile->updateLogFileField('errors', $message);
+					continue;
 				}
 				$accountObj = $accountsInArray[$raw['aid']];
 				$mandatoryAccountFields = $this->validateMandatoryFieldsExistence($accountObj, 'account');
 				if (!empty($mandatoryAccountFields)) {
-					throw new Exception(implode(",", $mandatoryAccountFields) . " account fields are missing for aid " . $raw['aid']);
+					$message = implode(",", $mandatoryAccountFields) . " account fields are missing for aid " . $raw['aid'] . ". Skipping this reversal..";
+					Billrun_Factory::log($message, Zend_Log::ALERT);
+					$this->logFile->updateLogFileField('errors', $message);
+					continue;
 				}
 				$accountConditions = !empty($this->generatorFilters) && isset($this->generatorFilters['accounts']) ? $this->generatorFilters['accounts'] : array();
 				if (!$this->isAccountUpholdConditions($accountObj->getRawData(), $accountConditions)) {
@@ -85,21 +91,36 @@ class Billrun_Generator_PaymentGateway_Custom_Reversals extends Billrun_Generato
 				}
 				$mandatoryOriginal = $this->validateMandatoryFieldsExistence($raw, 'original_payment_request');
 				if (!empty($mandatoryOriginal)) {
-					throw new Exception(implode(",", $mandatoryOriginal) . " original_payment_request fields are missing for txid " . $raw['txid']);
+					$message = implode(",", $mandatoryOriginal) . " original_payment_request fields are missing for txid " . $raw['txid'] . ". Skipping this reversal..";
+					Billrun_Factory::log($message, Zend_Log::ALERT);
+					$this->logFile->updateLogFileField('errors', $message);
+					continue;
 				}
 
 				// Per-aid lock for safety against parallel charge_account.
 				$this->aid_to_lock = $raw['aid'];
 				Billrun_Factory::log("Trying to lock charge_account operation in order to generate reversal for account " . $raw['aid'], Zend_Log::DEBUG);
 				if (!$this->lock()) {
-					throw new Exception("Charging is already running for account " . $raw['aid'] . "; cannot reverse atomically");
+					$message = "Charging is already running for account " . $raw['aid'] . ". Skipping reversal for txid " . $raw['txid'];
+					Billrun_Factory::log($message, Zend_Log::NOTICE);
+					$this->logFile->updateLogFileField('errors', $message);
+					$this->aid_to_lock = null;
+					continue;
 				}
 				$acquiredAids[] = $raw['aid'];
 
 				// TOCTOU re-read.
 				$fresh = Billrun_Bill_Payment::getInstanceByid($raw['txid']);
 				if (is_null($fresh) || !$this->isStillCancellable($fresh)) {
-					throw new Exception("Bill txid " . $raw['txid'] . " is no longer cancellable (state changed during reversal). Aborting.");
+					$message = "Bill txid " . $raw['txid'] . " is no longer cancellable (state changed during reversal). Skipping this reversal..";
+					Billrun_Factory::log($message, Zend_Log::ALERT);
+					$this->logFile->updateLogFileField('errors', $message);
+					if (!$this->release()) {
+						Billrun_Factory::log("Problem in releasing operation charge_account for account " . $raw['aid'] . " in reversal generation", Zend_Log::ALERT);
+					}
+					array_pop($acquiredAids);
+					$this->aid_to_lock = null;
+					continue;
 				}
 
 				$bill = Billrun_Bill_Payment::getInstanceByData($raw);
@@ -151,10 +172,12 @@ class Billrun_Generator_PaymentGateway_Custom_Reversals extends Billrun_Generato
 				$line = $this->getDataLine($lineParams);
 
 				if ($this->affects_bills) {
+					// $raw is the pristine pre-mutation payment doc; markCancelled/detachPaidBills
+					// also rewrite the bills it pays (paid_by, paid, total_paid, left_to_pay...),
+					// so snapshot those linked docs too for a wholesale restore on abort.
 					$markedOriginalSnapshots[$bill->getId()] = array(
-						'cancelled' => isset($raw['cancelled']) ? $raw['cancelled'] : null,
-						'pending' => isset($raw['pending']) ? $raw['pending'] : null,
-						'waiting_for_confirmation' => isset($raw['waiting_for_confirmation']) ? $raw['waiting_for_confirmation'] : null,
+						'original' => $raw,
+						'linked_bills' => $this->getLinkedBillsSnapshots($raw),
 					);
 					$cancellation->setExtraFields(array_merge_recursive($extraFields, array('pg_request' => $this->billSavedFields)), $mergeToExistingArrayFields);
 					$cancellation->save();
@@ -319,45 +342,65 @@ class Billrun_Generator_PaymentGateway_Custom_Reversals extends Billrun_Generato
 	}
 
 	/**
-	 * Best-effort rollback of cancellation records and original-bill cancellations
-	 * already applied before an in-flight error.
+	 * Full pre-mutation copies of the bills the payment pays (invoices / debts referenced
+	 * by its 'pays' links). detachPaidBills() rewrites those docs (paid_by, paid,
+	 * total_paid, left_to_pay, pending/waiting_payments), so they must be captured
+	 * before any mutation for the abort rollback to restore them.
+	 */
+	protected function getLinkedBillsSnapshots($paymentRaw) {
+		$snapshots = array();
+		$links = isset($paymentRaw['pays']) ? $paymentRaw['pays'] : array();
+		foreach ($links as $link) {
+			if (empty($link['type']) || empty($link['id'])) {
+				continue;
+			}
+			try {
+				$linked = Billrun_Bill::getInstanceByTypeAndid($link['type'], $link['id']);
+			} catch (Exception $e) {
+				$linked = null;
+			}
+			if (empty($linked)) {
+				Billrun_Factory::log("Reversal snapshot: linked bill " . $link['type'] . " " . $link['id'] . " of payment " . $paymentRaw['txid'] . " not found", Zend_Log::WARN);
+				continue;
+			}
+			$snapshots[] = $linked->getRawData();
+		}
+		return $snapshots;
+	}
+
+	/**
+	 * Best-effort rollback of cancellation records and original-bill mutations already
+	 * applied before an in-flight error. Snapshots hold the full pre-mutation documents
+	 * of each original payment and of the bills it pays, so restoring them wholesale
+	 * also restores the payment<->bill links (pays / paid_by) and the derived fields
+	 * (paid, total_paid, left, left_to_pay, pending amounts) that markCancelled and
+	 * detachPaidBills rewrite. Restored in reverse processing order so that if several
+	 * payments touched the same linked bill, its pristine (earliest) snapshot wins.
 	 */
 	protected function rollbackReversal($createdCancellations, $markedOriginalSnapshots) {
 		Billrun_Factory::log("Rolling back reversal: removing " . count($createdCancellations) . " cancellation bills and restoring " . count($markedOriginalSnapshots) . " originals", Zend_Log::ALERT);
 		foreach ($createdCancellations as $cancellationTxid) {
 			try {
+				Billrun_Factory::log("Rollback: removing cancellation bill txid " . $cancellationTxid . " of log_stamp " . $this->generatedLogFileStamp, Zend_Log::DEBUG);
 				$this->bills->remove(array('txid' => $cancellationTxid, 'cancel' => array('$exists' => true), 'log_stamp' => $this->generatedLogFileStamp));
 			} catch (Exception $e) {
 				Billrun_Factory::log("Rollback failed to remove cancellation txid $cancellationTxid: " . $e->getMessage(), Zend_Log::ALERT);
 			}
 		}
-		foreach ($markedOriginalSnapshots as $originalTxid => $snapshot) {
-			$set = array();
-			$unset = array();
-			if ($snapshot['cancelled'] === null) {
-				$unset['cancelled'] = '';
-			} else {
-				$set['cancelled'] = $snapshot['cancelled'];
-			}
-			if ($snapshot['pending'] === null) {
-				$unset['pending'] = '';
-			} else {
-				$set['pending'] = $snapshot['pending'];
-			}
-			if ($snapshot['waiting_for_confirmation'] === null) {
-				$unset['waiting_for_confirmation'] = '';
-			} else {
-				$set['waiting_for_confirmation'] = $snapshot['waiting_for_confirmation'];
-			}
-			$update = array();
-			if (!empty($set)) $update['$set'] = $set;
-			if (!empty($unset)) $update['$unset'] = $unset;
+		foreach (array_reverse($markedOriginalSnapshots, true) as $originalTxid => $snapshot) {
 			try {
-				if (!empty($update)) {
-					$this->bills->update(array('txid' => $originalTxid, 'cancel' => array('$exists' => false)), $update);
-				}
+				Billrun_Factory::log("Rollback: restoring original payment txid " . $originalTxid . " to its pre-reversal snapshot", Zend_Log::DEBUG);
+				$this->bills->update(array('_id' => $snapshot['original']['_id']), $snapshot['original']);
 			} catch (Exception $e) {
 				Billrun_Factory::log("Rollback failed to restore original txid $originalTxid: " . $e->getMessage(), Zend_Log::ALERT);
+			}
+			foreach ($snapshot['linked_bills'] as $linkedRaw) {
+				try {
+					Billrun_Factory::log("Rollback: restoring bill " . (isset($linkedRaw['txid']) ? "txid " . $linkedRaw['txid'] : (isset($linkedRaw['invoice_id']) ? "invoice_id " . $linkedRaw['invoice_id'] : "_id " . $linkedRaw['_id'])) . " linked to payment txid " . $originalTxid, Zend_Log::DEBUG);
+					$this->bills->update(array('_id' => $linkedRaw['_id']), $linkedRaw);
+				} catch (Exception $e) {
+					Billrun_Factory::log("Rollback failed to restore a bill linked to txid $originalTxid: " . $e->getMessage(), Zend_Log::ALERT);
+				}
 			}
 		}
 	}

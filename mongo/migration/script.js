@@ -2260,13 +2260,13 @@ runOnce(lastConfig, 'BRCD-5278', function () {
 
 // BRCD-3491 - rename bills.generated_pg_file_log -> bills.log_stamp.
 runOnce(lastConfig, 'BRCD-3491', function () {
-    db.bills.find({ generated_pg_file_log: { $exists: true } }).forEach(function (doc) {
-        var update = { $unset: { generated_pg_file_log: '' } };
-        if (typeof doc.log_stamp === 'undefined' || doc.log_stamp === null) {
-            update.$set = { log_stamp: doc.generated_pg_file_log };
-        }
-        db.bills.updateOne({ _id: doc._id }, update);
-    });
+    db.bills.updateMany(
+        { generated_pg_file_log: { $exists: true } },
+        [
+            { $set: { log_stamp: { $ifNull: ['$log_stamp', '$generated_pg_file_log'] } } },
+            { $unset: 'generated_pg_file_log' }
+        ]
+    );
 });
 
 // BRCD-5287 - bills index on log_stamp (Reversals CPF queries).
