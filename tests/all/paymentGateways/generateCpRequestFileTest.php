@@ -164,7 +164,7 @@ class generateCpRequestFileTest extends \Codeception\Test\Unit
             $this->tester->verifyCollectionRecord('bills', [
                 'aid' => $acc['aid'],
                 'dir' => 'fc',
-                'generated_pg_file_log' => ['$exists' => true],
+                'log_stamp' => ['$exists' => true],
                 'pg_request.customer_id' => $expectedSavedCustomerId,
             ]);
         }
@@ -204,7 +204,7 @@ class generateCpRequestFileTest extends \Codeception\Test\Unit
         $this->tester->verifyCollectionRecord('bills', [
             'aid' => $account['aid'],
             'dir' => 'fc',
-            'generated_pg_file_log' => ['$exists' => true],
+            'log_stamp' => ['$exists' => true],
             'pg_request.value_mult_amount' => 500,
         ]);
     }
@@ -241,7 +241,7 @@ class generateCpRequestFileTest extends \Codeception\Test\Unit
         $this->tester->verifyCollectionRecord('bills', [
             'aid' => $account['aid'],
             'dir' => 'fc',
-            'generated_pg_file_log' => ['$exists' => true],
+            'log_stamp' => ['$exists' => true],
             'pg_request.value_mult_amount' => 500,         // value_mult applied once (doubled => 50000)
             'pg_request.customer_id'       => '000000001', // padding applied once (customer_id=1, len 9)
             'pg_request.reg_number_format' => '1,234.50',  // number_format applied once (doubled => "1.00")
@@ -265,6 +265,9 @@ class generateCpRequestFileTest extends \Codeception\Test\Unit
             $this->configModel->setConfig($current_conf);
         }
         Billrun_Config::getInstance()->loadDbConfig();
+        $instances = new ReflectionProperty('Billrun_Base', 'instance');
+        $instances->setAccessible(true);
+        $instances->setValue(null, []);
     }
 
     public function getSampleConfiguration() {
