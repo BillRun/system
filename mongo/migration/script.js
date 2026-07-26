@@ -2281,6 +2281,12 @@ runOnce(lastConfig, 'BRCD-3491', function () {
             generated_pg_file_log: { $exists: true }, 
         },
         { 
+			/**
+			 * rename: 
+			 * It creates the new field name (log_stamp) with the value of the old field (generated_pg_file_log).
+			 * If the new field (log_stamp) already exists, it overwrites it completely.
+			 * It automatically deletes (unsets) the old field (generated_pg_file_log).
+			 */
             $rename: { 'generated_pg_file_log': 'log_stamp' } 
         }
     );
