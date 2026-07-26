@@ -896,6 +896,8 @@ class BillRunAPI extends \Codeception\Module{
         $billing_cycleCollection->remove(['_id'=>['$exists' => true]]);
         $bills = \Billrun_Factory::db()->billsCollection();
         $bills->remove(['_id'=>['$exists' => true]]);
+        $operations = \Billrun_Factory::db()->operationsCollection();
+        $operations->remove(['_id'=>['$exists' => true]]);
     }
     
 }
