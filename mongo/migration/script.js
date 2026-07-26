@@ -2279,19 +2279,9 @@ runOnce(lastConfig, 'BRCD-3491', function () {
     db.bills.updateMany(
         { 
             generated_pg_file_log: { $exists: true }, 
-            log_stamp: null 
         },
         { 
             $rename: { 'generated_pg_file_log': 'log_stamp' } 
-        }
-    );
-
-    db.bills.updateMany(
-        { 
-            generated_pg_file_log: { $exists: true } 
-        },
-        { 
-            $unset: { 'generated_pg_file_log': 1 } 
         }
     );
 });
