@@ -2277,11 +2277,22 @@ runOnce(lastConfig, 'BRCD-4915', function () {
 // BRCD-3491 - rename bills.generated_pg_file_log -> bills.log_stamp.
 runOnce(lastConfig, 'BRCD-3491', function () {
     db.bills.updateMany(
-        { generated_pg_file_log: { $exists: true } },
-        [
-            { $set: { log_stamp: { $ifNull: ['$log_stamp', '$generated_pg_file_log'] } } },
-            { $unset: 'generated_pg_file_log' }
-        ]
+        { 
+            generated_pg_file_log: { $exists: true }, 
+            log_stamp: null 
+        },
+        { 
+            $rename: { 'generated_pg_file_log': 'log_stamp' } 
+        }
+    );
+
+    db.bills.updateMany(
+        { 
+            generated_pg_file_log: { $exists: true } 
+        },
+        { 
+            $unset: { 'generated_pg_file_log': 1 } 
+        }
     );
 });
 
