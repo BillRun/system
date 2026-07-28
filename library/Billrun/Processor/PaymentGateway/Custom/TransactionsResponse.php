@@ -117,7 +117,7 @@ class Billrun_Processor_PaymentGateway_Custom_TransactionsResponse extends Billr
 	protected function updatePaymentAccordingTheResponse($response, $payment, $row) {
 		$urt = !is_null($this->dateField) ? strtotime($this->getPaymentUrt($row)) : time();
 		$rawData = $payment->getRawData();
-		$stamp = !empty($this->correlatedValue) ? $this->correlatedValue : ($rawData['generated_pg_file_log'] ?? null);
+		$stamp = !empty($this->correlatedValue) ? $this->correlatedValue : ($rawData['log_stamp'] ?? null);
 		if (!empty($stamp) && !isset($this->requestLogStamps[$stamp])) {
 			$this->requestLogStamps[$stamp] = ['confirmed' => 0, 'rejected' => 0];
 		}

@@ -147,9 +147,13 @@ class Billrun_Canceller_TransactionsRequestFile {
 			return;
 		}
 
+		$notCancellableQuery = Billrun_Bill::getNotRejectedOrCancelledQuery();
+		// Keep payments already marked cancelled in the scan — a previous run may have crashed
+		// after marking them cancelled but before saving their cancellation payments
+		unset($notCancellableQuery['cancelled']);
 		$query    = array_merge(
-			['generated_pg_file_log' => $this->logStamp],
-			Billrun_Bill::getNotRejectedOrCancelledQuery()
+			['log_stamp' => $this->logStamp],
+			$notCancellableQuery
 		);
 		$payments = $this->bills->query($query)->cursor();
 
@@ -159,10 +163,23 @@ class Billrun_Canceller_TransactionsRequestFile {
 
 		foreach ($payments as $rawPayment) {
 			$payment = Billrun_Bill_Payment::getInstanceByData($rawPayment->getRawData());
-			if ($payment->isCancellation() || $payment->isCancelled() || $payment->isRejected() || $payment->isRejection()) {
-				$message = "Transaction {$payment->getId()} is not cancellable (already a cancellation, cancelled, or rejection). Skipping.";
+			if ($payment->isCancellation() || $payment->isRejected() || $payment->isRejection()) {
+				$message = "Transaction {$payment->getId()} is not cancellable (already a cancellation or rejection). Skipping.";
 				Billrun_Factory::log($message, Zend_Log::ALERT);
 				$nonCancellable[] = $payment->getId();
+				continue;
+			}
+			if ($payment->isCancelled()) {
+				if ($this->cancellationPaymentExists($payment->getId())) {
+					$message = "Transaction {$payment->getId()} is not cancellable (already cancelled). Skipping.";
+					Billrun_Factory::log($message, Zend_Log::ALERT);
+					$nonCancellable[] = $payment->getId();
+					continue;
+				}
+				// Marked cancelled by a previous run that crashed before saving the cancellation payment — create it now
+				Billrun_Factory::log("Transaction {$payment->getId()} is marked cancelled but has no cancellation payment. Creating one.", Zend_Log::WARN);
+				$cancellationsSave[] = $payment->getCancellationPayment();
+				$cancelledCount++;
 				continue;
 			}
 			$cancellationPayment = $payment->getCancellationPayment();
@@ -175,8 +192,12 @@ class Billrun_Canceller_TransactionsRequestFile {
 		}
 
 		if (!empty($cancellationsSave)) {
-			Billrun_Bill_Payment::savePayments($cancellationsSave);
+			$ret = Billrun_Bill_Payment::savePayments($cancellationsSave);
+			if (!isset($ret['ok']) || !$ret['ok']) {
+				throw new Exception('An error occurred while saving the cancellation payments');
+			}
 		}
+
 
 		if (!empty($nonCancellable)) {
 			$message = "The following transactions could not be cancelled: " . implode(', ', $nonCancellable);
@@ -227,6 +248,10 @@ class Billrun_Canceller_TransactionsRequestFile {
 	}
 
 	// ─── Helpers ──────────────────────────────────────────────────────────────
+
+	protected function cancellationPaymentExists($txid) {
+		return $this->bills->query(['cancel' => $txid])->cursor()->limit(1)->count() > 0;
+	}
 
 	protected function getLogEntry() {
 		if (empty($this->logEntry)) {

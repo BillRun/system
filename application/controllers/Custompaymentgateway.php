@@ -100,7 +100,7 @@ class CustompaymentgatewayController extends ApiController {
 			return $this->setError('File is already cancelled');
 		}
 
-		$log->update(
+		$result = $log->update(
 			['stamp' => $logStamp],
 			['$set' => [
 				'cancellation_status'       => Billrun_Generator_PaymentGateway_Custom_TransactionsRequest::CANCELLATION_IN_PROGRESS_FILE_STATE,
@@ -108,14 +108,27 @@ class CustompaymentgatewayController extends ApiController {
 				'cancellation_started_at'   => new Mongodloid_Date(),
 			]]
 		);
+		if ($result['ok'] != 1 || $result['n'] != 1) {
+			Billrun_Factory::log("CustompaymentgatewayController::logDB - Failed when trying to update a file log " . $logEntry['file_name'] . " with stamp of : {$logStamp}", Zend_Log::NOTICE);
+		}
 
-		$cmd = 'php ' . APPLICATION_PATH . '/public/index.php ' . Billrun_Util::getCmdEnvParams()
-			 . ' --cancel_transactions_request_file log_stamp=' . escapeshellarg($logStamp)
-			 . ' payment_gateway=' . escapeshellarg($paymentGateway);
 		try {
-			Billrun_Util::forkProcessCli($cmd);
+			if (Billrun_Jobsmanager::getInstance()->isWorkerEnabled()) {
+				$jobConfig = [
+					'log_stamp'       => $logStamp,
+					'payment_gateway' => $paymentGateway,
+				];
+				if (Billrun_Jobsmanager::getInstance()->push('CancelTransactionsRequestFile', $jobConfig) === false) {
+					return $this->setError('Error: ' . Billrun_Jobsmanager::getInstance()->getLastError());
+				}
+			} else {
+				$cmd = 'php ' . APPLICATION_PATH . '/public/index.php ' . Billrun_Util::getCmdEnvParams()
+					 . ' --cancel_transactions_request_file log_stamp=' . escapeshellarg($logStamp)
+					 . ' payment_gateway=' . escapeshellarg($paymentGateway);
+				Billrun_Util::forkProcessCli($cmd);
+			}
 		} catch (Exception $ex) {
-			return $this->setError('Error spawning cancellation worker: ' . $ex->getMessage());
+			return $this->setError('Error: ' . $ex->getMessage());
 		}
 
 		Billrun_Factory::log("Cancellation initiated for transactions_request file {$logStamp}", Zend_Log::INFO);

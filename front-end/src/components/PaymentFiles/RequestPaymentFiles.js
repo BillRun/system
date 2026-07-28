@@ -7,7 +7,7 @@ import moment from "moment";
 import uuid from 'uuid';
 import pluralize from "pluralize";
 import { titleCase } from "change-case";
-import { Form, Col, Button, Modal, Button } from "react-bootstrap";
+import { Form, Col, Button, Modal } from "react-bootstrap";
 import { ControlLabel, FormGroup, Panel } from "@/common/BootstrapCompat";
 import { WithTooltip } from "@/components/Elements";
 import EntityList from "@/components/EntityList";

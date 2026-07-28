@@ -78,7 +78,7 @@ class CancelTransactionsRequestFileTest extends \Codeception\Test\Unit
 
 		// Original bill marked cancelled
 		$this->tester->seeInCollection('bills', [
-			'generated_pg_file_log' => $this->logStamp,
+			'log_stamp' => $this->logStamp,
 			'cancelled'             => true,
 		]);
 
@@ -111,12 +111,57 @@ class CancelTransactionsRequestFileTest extends \Codeception\Test\Unit
 
 		// Bill should be cancelled (cancel_transactions step ran)
 		$this->tester->seeInCollection('bills', [
-			'generated_pg_file_log' => $this->logStamp,
+			'log_stamp' => $this->logStamp,
 			'cancelled'             => true,
 		]);
 		// Cancellation payment created
 		$this->tester->seeInCollection('bills', [
 			'cancel' => $txid,
+		]);
+	}
+
+	public function testCancelledPaymentWithoutCancellationGetsRepaired() {
+		// Simulate a run that crashed after marking the payment cancelled
+		// but before saving its cancellation payment
+		$this->insertLogEntry('cancellation_in_progress');
+		$txid = $this->insertPaymentBill(['cancelled' => true]);
+
+		$this->runCancelCommand();
+		$this->cli->seeInShellOutput('Cancellation worker finished');
+
+		// The missing cancellation payment should be created, not flagged cancelled itself
+		$this->tester->seeInCollection('bills', ['cancel' => $txid]);
+		$this->tester->dontSeeInCollection('bills', ['cancel' => $txid, 'cancelled' => true]);
+		$this->tester->seeInCollection('log', [
+			'stamp'                        => $this->logStamp,
+			'cancellation_status'          => 'cancelled',
+			'cancellation_cancelled_count' => 1,
+		]);
+	}
+
+	public function testCancelledPaymentWithExistingCancellationIsSkipped() {
+		$this->insertLogEntry('cancellation_in_progress');
+		$txid = $this->insertPaymentBill(['cancelled' => true]);
+		// The cancellation payment already exists from a previous run
+		$this->tester->haveInCollection('bills', [
+			'type'      => 'rec',
+			'method'    => 'automatic',
+			'txid'      => 'cancellation_' . $txid,
+			'cancel'    => $txid,
+			'due'       => -100,
+			'aid'       => 1001,
+			'amount'    => 100,
+		]);
+
+		$this->runCancelCommand();
+		$this->cli->seeInShellOutput('Cancellation worker finished');
+
+		// No duplicate cancellation payment should be created
+		$this->tester->seeNumElementsInCollection('bills', 1, ['cancel' => $txid]);
+		$this->tester->seeInCollection('log', [
+			'stamp'                        => $this->logStamp,
+			'cancellation_status'          => 'cancelled',
+			'cancellation_cancelled_count' => 0,
 		]);
 	}
 
@@ -146,7 +191,7 @@ class CancelTransactionsRequestFileTest extends \Codeception\Test\Unit
 		]);
 		// No bill should have been touched
 		$this->tester->dontSeeInCollection('bills', [
-			'generated_pg_file_log' => $this->logStamp,
+			'log_stamp' => $this->logStamp,
 			'cancelled'             => true,
 		]);
 	}
@@ -161,7 +206,7 @@ class CancelTransactionsRequestFileTest extends \Codeception\Test\Unit
 			'cancellation_status' => ['$exists' => true],
 		]);
 		$this->tester->dontSeeInCollection('bills', [
-			'generated_pg_file_log' => $this->logStamp,
+			'log_stamp' => $this->logStamp,
 			'cancelled'             => true,
 		]);
 	}
@@ -211,18 +256,18 @@ class CancelTransactionsRequestFileTest extends \Codeception\Test\Unit
 		], $extra));
 	}
 
-	protected function insertPaymentBill() {
+	protected function insertPaymentBill(array $extra = []) {
 		$txid = 'test_txid_' . uniqid();
-		$this->tester->haveInCollection('bills', [
+		$this->tester->haveInCollection('bills', array_merge([
 			'type'                  => 'rec',
 			'method'                => 'automatic',
 			'txid'                  => $txid,
-			'generated_pg_file_log' => $this->logStamp,
+			'log_stamp' => $this->logStamp,
 			'paid'                  => '2',
 			'due'                   => 100,
 			'aid'                   => 1001,
 			'amount'                => 100,
-		]);
+		], $extra));
 		return $txid;
 	}
 
