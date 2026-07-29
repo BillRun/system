@@ -165,52 +165,6 @@ class CancelTransactionsRequestFileTest extends \Codeception\Test\Unit
 		]);
 	}
 
-	// ─── Guard: affects_bills revert ─────────────────────────────────────────
-
-	public function testAffectsBillsFalseReverts() {
-		$this->insertLogEntry('cancellation_in_progress', ['affects_bills' => false]);
-		$this->runCancelCommand();
-		$this->cli->seeInShellOutput('Cancellation failed');
-		// cancellation_status must be unset so the UI shows the file's original state
-		$this->tester->dontSeeInCollection('log', [
-			'stamp'               => $this->logStamp,
-			'cancellation_status' => ['$exists' => true],
-		]);
-	}
-
-	// ─── Guard: bank-processed transactions ──────────────────────────────────
-
-	public function testApprovedTransactionsBlockCancellation() {
-		$this->insertLogEntry('cancellation_in_progress', ['response_approved_count' => 2]);
-		$this->insertPaymentBill();
-		$this->runCancelCommand();
-		$this->cli->seeInShellOutput('Cancellation failed');
-		$this->tester->dontSeeInCollection('log', [
-			'stamp'               => $this->logStamp,
-			'cancellation_status' => ['$exists' => true],
-		]);
-		// No bill should have been touched
-		$this->tester->dontSeeInCollection('bills', [
-			'log_stamp' => $this->logStamp,
-			'cancelled'             => true,
-		]);
-	}
-
-	public function testRejectedTransactionsBlockCancellation() {
-		$this->insertLogEntry('cancellation_in_progress', ['response_rejected_count' => 1]);
-		$this->insertPaymentBill();
-		$this->runCancelCommand();
-		$this->cli->seeInShellOutput('Cancellation failed');
-		$this->tester->dontSeeInCollection('log', [
-			'stamp'               => $this->logStamp,
-			'cancellation_status' => ['$exists' => true],
-		]);
-		$this->tester->dontSeeInCollection('bills', [
-			'log_stamp' => $this->logStamp,
-			'cancelled'             => true,
-		]);
-	}
-
 	// ─── Edge cases ───────────────────────────────────────────────────────────
 
 	public function testNoPaymentBillsSucceeds() {
@@ -245,7 +199,7 @@ class CancelTransactionsRequestFileTest extends \Codeception\Test\Unit
 	// ─── Helpers ─────────────────────────────────────────────────────────────
 
 	protected function insertLogEntry($fileStatus, array $extra = []) {
-		$this->tester->haveInCollection('log', array_merge([
+		$entry = array_merge([
 			'stamp'              => $this->logStamp,
 			'type'               => 'custom_payment_gateway',
 			'affects_bills'       => true,
@@ -253,7 +207,11 @@ class CancelTransactionsRequestFileTest extends \Codeception\Test\Unit
 			'file_name'           => $this->fileName,
 			'backed_to'          => [$this->backupDir],
 			'payments_file_type' => 'test_type',
-		], $extra));
+		], $extra);
+		if ($fileStatus === null) {
+			unset($entry['cancellation_status']);
+		}
+		$this->tester->haveInCollection('log', $entry);
 	}
 
 	protected function insertPaymentBill(array $extra = []) {

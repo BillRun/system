@@ -92,16 +92,39 @@ class CustompaymentgatewayController extends ApiController {
 			return $this->setError("File cancellation is only supported for files with affects_bills = true");
 		}
 
-		$nonCancellableStatuses = [
-			Billrun_Generator_PaymentGateway_Custom_TransactionsRequest::CANCELLED_FILE_STATE,
-			//WHAT ABOUT ASSUME_APPROVED_FILE_STATE??
-		];
-		if (in_array($logEntry['cancellation_status'] ?? '', $nonCancellableStatuses)) {
+		$currentStatus = $logEntry['cancellation_status'] ?? '';
+		//WHAT ABOUT ASSUME_APPROVED_FILE_STATE??
+		if ($currentStatus === Billrun_Generator_PaymentGateway_Custom_TransactionsRequest::CANCELLED_FILE_STATE) {
 			return $this->setError('File is already cancelled');
 		}
+		if ($currentStatus === Billrun_Generator_PaymentGateway_Custom_TransactionsRequest::CANCELLATION_IN_PROGRESS_FILE_STATE) {
+			return $this->setError('File cancellation is already in progress');
+		}
 
+		// Check the bills themselves rather than counters on the log entry:
+		// confirmation_time is only stamped by response processing (assume_approved
+		// bills lack it), rejected is only set when the bank rejected the transaction
+		$bankProcessedBill = Billrun_Factory::db()->billsCollection()->query([
+			'log_stamp' => $logStamp,
+			'$or' => [
+				['confirmation_time' => ['$exists' => true]],
+				['rejected' => true],
+			],
+		])->cursor()->limit(1)->count();
+		if ($bankProcessedBill > 0) {
+			return $this->setError("Cannot cancel file {$logStamp}: transactions were already approved or rejected by the bank");
+		}
+
+		// Guarded update — a concurrent cancel request that passed the checks above
+		// must not spawn a second job for the same file
 		$result = $log->update(
-			['stamp' => $logStamp],
+			[
+				'stamp' => $logStamp,
+				'cancellation_status' => ['$nin' => [
+					Billrun_Generator_PaymentGateway_Custom_TransactionsRequest::CANCELLATION_IN_PROGRESS_FILE_STATE,
+					Billrun_Generator_PaymentGateway_Custom_TransactionsRequest::CANCELLED_FILE_STATE,
+				]],
+			],
 			['$set' => [
 				'cancellation_status'       => Billrun_Generator_PaymentGateway_Custom_TransactionsRequest::CANCELLATION_IN_PROGRESS_FILE_STATE,
 				'cancellation_started_by'   => Billrun_Factory::user() ? Billrun_Factory::user()->getUsername() : null,
@@ -109,7 +132,8 @@ class CustompaymentgatewayController extends ApiController {
 			]]
 		);
 		if ($result['ok'] != 1 || $result['n'] != 1) {
-			Billrun_Factory::log("CustompaymentgatewayController::logDB - Failed when trying to update a file log " . $logEntry['file_name'] . " with stamp of : {$logStamp}", Zend_Log::NOTICE);
+			Billrun_Factory::log("cancelTransactionsRequestFile - failed to mark file " . $logEntry['file_name'] . " (stamp: {$logStamp}) for cancellation", Zend_Log::NOTICE);
+			return $this->setError('File could not be marked for cancellation - it may already be cancelled or in progress');
 		}
 
 		try {
@@ -119,6 +143,7 @@ class CustompaymentgatewayController extends ApiController {
 					'payment_gateway' => $paymentGateway,
 				];
 				if (Billrun_Jobsmanager::getInstance()->push('CancelTransactionsRequestFile', $jobConfig) === false) {
+					$this->revertCancellationStatus($log, $logStamp);
 					return $this->setError('Error: ' . Billrun_Jobsmanager::getInstance()->getLastError());
 				}
 			} else {
@@ -128,11 +153,23 @@ class CustompaymentgatewayController extends ApiController {
 				Billrun_Util::forkProcessCli($cmd);
 			}
 		} catch (Exception $ex) {
+			$this->revertCancellationStatus($log, $logStamp);
 			return $this->setError('Error: ' . $ex->getMessage());
 		}
 
 		Billrun_Factory::log("Cancellation initiated for transactions_request file {$logStamp}", Zend_Log::INFO);
 		$this->setSuccess(['status' => 'Cancellation initiated'], []);
+	}
+
+	protected function revertCancellationStatus($log, $logStamp) {
+		$log->update(
+			['stamp' => $logStamp],
+			['$unset' => [
+				'cancellation_status'     => '',
+				'cancellation_started_by' => '',
+				'cancellation_started_at' => '',
+			]]
+		);
 	}
 
 	protected function getPermissionLevel() {

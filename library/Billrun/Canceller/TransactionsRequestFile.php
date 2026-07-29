@@ -10,6 +10,12 @@
  * Canceller for transactions_request files.
  * Asynchronous worker — resumes from where it stopped if restarted after a failure.
  *
+ * Business validation (affects_bills, cancellation status, bank response counts) is the
+ * responsibility of the cancel API (CustompaymentgatewayController::cancelTransactionsRequestFileAction),
+ * which marks the file CANCELLATION_IN_PROGRESS before spawning this worker via the
+ * jobs manager or the CLI command. run() refuses files not carrying that mark, so the
+ * worker cannot be launched directly from the CLI on a file the API didn't validate.
+ *
  * @package  Canceller
  * @since    5.16
  */
@@ -48,23 +54,11 @@ class Billrun_Canceller_TransactionsRequestFile {
 		if (empty($logEntry)) {
 			throw new Exception("Log entry not found for stamp: {$this->logStamp}");
 		}
-		if (empty($logEntry['affects_bills'])) {
-			$this->revertCancellationStatus();
-			throw new Exception("Cancellation is only applicable when affects_bills = true (stamp: {$this->logStamp})");
-		}
+		// Only the cancel API sets CANCELLATION_IN_PROGRESS (after validating), so this
+		// blocks running the worker directly from the CLI on a file the API didn't claim
 		$expectedStatus = Billrun_Generator_PaymentGateway_Custom_TransactionsRequest::CANCELLATION_IN_PROGRESS_FILE_STATE;
 		if (($logEntry['cancellation_status'] ?? '') !== $expectedStatus) {
-			$this->revertCancellationStatus();
-			throw new Exception("Cannot cancel file with cancellation_status '{$logEntry['cancellation_status']}' (stamp: {$this->logStamp})");
-		}
-
-		$approvedCount = $logEntry['response_approved_count'] ?? 0;
-		$rejectedCount = $logEntry['response_rejected_count'] ?? 0;
-		if ($approvedCount > 0 || $rejectedCount > 0) {
-			$this->revertCancellationStatus();
-			throw new Exception(
-				"Cannot cancel file {$this->logStamp}: {$approvedCount} transaction(s) approved and {$rejectedCount} rejected by the bank."
-			);
+			throw new Exception("File {$this->logStamp} is not marked for cancellation - cancellation must be requested through the cancel API");
 		}
 
 		Billrun_Factory::log("Starting cancellation for transactions_request file: {$this->logStamp}", Zend_Log::INFO);
@@ -80,13 +74,6 @@ class Billrun_Canceller_TransactionsRequestFile {
 		}
 
 		Billrun_Factory::log("Cancellation complete for transactions_request file: {$this->logStamp}", Zend_Log::INFO);
-	}
-
-	protected function revertCancellationStatus() {
-		$this->log->update(
-			['stamp' => $this->logStamp],
-			['$unset' => ['cancellation_status' => '']]
-		);
 	}
 
 	protected function handleError($ex){

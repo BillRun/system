@@ -116,12 +116,7 @@ class Billrun_Processor_PaymentGateway_Custom_TransactionsResponse extends Billr
 	 */
 	protected function updatePaymentAccordingTheResponse($response, $payment, $row) {
 		$urt = !is_null($this->dateField) ? strtotime($this->getPaymentUrt($row)) : time();
-		$rawData = $payment->getRawData();
-		$stamp = !empty($this->correlatedValue) ? $this->correlatedValue : ($rawData['log_stamp'] ?? null);
-		if (!empty($stamp) && !isset($this->requestLogStamps[$stamp])) {
-			$this->requestLogStamps[$stamp] = ['confirmed' => 0, 'rejected' => 0];
-		}
-		if ($response['stage'] == "Completed") { // payment succeeded 
+		if ($response['stage'] == "Completed") { // payment succeeded
                         if ($payment->isPendingPayment()){
                             $payment->setPending(false);
                             $payment->updateConfirmation();
@@ -130,9 +125,6 @@ class Billrun_Processor_PaymentGateway_Custom_TransactionsResponse extends Billr
 							$payment->setExtraFields($this->transactionsFields['success'], ['vendor_response', 'payment_method']);
                             $this->informationArray['transactions']['confirmed']++;			    
                             $this->informationArray['total_confirmed_amount']+=$payment->getAmount();
-			    if (!empty($stamp)) {
-				    $this->requestLogStamps[$stamp]['confirmed']++;
-			    }                            
    			    Billrun_Factory::log('Confirming transaction ' . $payment->getId() , Zend_Log::INFO);
                         }else{
                             Billrun_Factory::log('Transaction ' . $payment->getId() . ' already confirmed', Zend_Log::NOTICE);
@@ -152,9 +144,6 @@ class Billrun_Processor_PaymentGateway_Custom_TransactionsResponse extends Billr
 				$payment->updatePastRejectionsOnProcessingFiles();
 				$this->informationArray['transactions']['rejected']++;
 				$this->informationArray['total_rejected_amount']+=$payment->getAmount();
-				if (!empty($stamp)) {
-					$this->requestLogStamps[$stamp]['rejected']++;
-				}
 				Billrun_Factory::dispatcher()->trigger('afterRejection', array($payment->getRawData()));
 			} else {
 				$message = 'Transaction ' . $payment->getId() . ' already rejected';

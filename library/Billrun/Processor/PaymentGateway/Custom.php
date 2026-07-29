@@ -14,7 +14,6 @@ class Billrun_Processor_PaymentGateway_Custom extends Billrun_Processor_Updater 
 	public $now;
 	protected $configByType;
 	protected $bills;
-	protected $requestLogStamps = [];
 	protected $fileType;
 	protected $receiverSource;
 	protected $gatewayName;
@@ -209,20 +208,7 @@ class Billrun_Processor_PaymentGateway_Custom extends Billrun_Processor_Updater 
 				$this->informationArray = array_merge($this->informationArray, $this->getCustomPaymentGatewayFields());
 		Billrun_Factory::log("Updating records by rows...", Zend_Log::DEBUG);
 		$this->updatePaymentsByRows($data, $currentProcessor);
-		$this->updateRequestLog();
                 $this->updateLogFile();
-	}
-
-	protected function updateRequestLog() {
-		foreach ($this->requestLogStamps as $stamp => $counts) {
-			$this->log->update(
-				['stamp' => $stamp],
-				['$inc' => [
-					'response_approved_count' => $counts['confirmed'],
-					'response_rejected_count' => $counts['rejected'],
-				]]
-			);
-		}
 	}
 
 	protected function getRowDateTime($dateStr) {
