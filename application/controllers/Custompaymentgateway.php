@@ -83,13 +83,19 @@ class CustompaymentgatewayController extends ApiController {
 		}
 
 		$log      = Billrun_Factory::db()->logCollection();
-		$logEntry = $log->query(['stamp' => $logStamp, 'type' => 'custom_payment_gateway'])->cursor()->current();
+		// current() returns an empty entity (never null) when there is no match,
+		// so test the raw data rather than the entity object
+		$logEntry = $log->query(['stamp' => $logStamp, 'type' => 'custom_payment_gateway'])->cursor()->current()->getRawData();
 
 		if (empty($logEntry)) {
 			return $this->setError("Log entry not found for stamp: {$logStamp}");
 		}
 		if (empty($logEntry['affects_bills'])) {
 			return $this->setError("File cancellation is only supported for files with affects_bills = true");
+		}
+		$fileGateway = $logEntry['payment_gateway'] ?? '';
+		if ($paymentGateway !== $fileGateway) {
+			return $this->setError("payment_gateway '{$paymentGateway}' does not match the file's payment gateway '{$fileGateway}'");
 		}
 
 		$currentStatus = $logEntry['cancellation_status'] ?? '';

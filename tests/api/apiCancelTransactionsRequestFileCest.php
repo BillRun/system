@@ -49,6 +49,17 @@ class apiCancelTransactionsRequestFileCest
         $this->seeFileNotClaimed($I);
     }
 
+    // ─── Guard: payment gateway matches the file ─────────────────────────────
+
+    public function paymentGatewayMismatchBlocked(ApiTester $I)
+    {
+        $this->insertLogEntry($I);
+        $this->sendCancel($I, ['payment_gateway' => 'OtherGateway']);
+        $I->seeResponseContainsJson(['status' => 0]);
+        $I->seeResponseContains("does not match the file's payment gateway");
+        $this->seeFileNotClaimed($I);
+    }
+
     // ─── Guard: cancellation status ───────────────────────────────────────────
 
     public function alreadyCancelledBlocked(ApiTester $I)
@@ -137,6 +148,7 @@ class apiCancelTransactionsRequestFileCest
             'type'                => 'custom_payment_gateway',
             'affects_bills'       => true,
             'cancellation_status' => $cancellationStatus,
+            'payment_gateway'     => 'TestGateway',
             'file_name'           => 'api_cancel_test.txt',
             'payments_file_type'  => 'test_type',
         ], $extra);
