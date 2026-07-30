@@ -187,7 +187,7 @@ class Billrun_Generator_PaymentGateway_Custom_TransactionsRequest extends Billru
 				if (!$this->isAccountUpholdConditions($account->getRawData(), $accountConditions)) {
 					continue;
 				}
-				$options = array('collect' => false, 'file_based_charge' => true, 'generated_pg_file_log' => $this->generatedLogFileStamp);
+				$options = array('collect' => false, 'file_based_charge' => true, 'log_stamp' => $this->generatedLogFileStamp, 'process_time' => new Mongodloid_Date($this->now), 'file' => $this->getFilename());
 				if (!Billrun_Util::isEqual($customer['left_to_pay'], 0, Billrun_Bill::precision) && !Billrun_Util::isEqual($customer['left'], 0, Billrun_Bill::precision)) {
 					$message = "Wrong payment! left and left_to_pay fields are both set, Account id: " . $customer['aid'];
 					Billrun_Factory::log($message, Zend_Log::ALERT);

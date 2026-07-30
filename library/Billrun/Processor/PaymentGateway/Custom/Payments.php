@@ -89,6 +89,10 @@ class Billrun_Processor_PaymentGateway_Custom_Payments extends Billrun_Processor
 		} catch (Throwable $e) {
 			Billrun_Factory::log()->log("Could not get data for account : " . $paymentParams['aid'] . ". Error: " . $e->getMessage(), Zend_Log::ERR);
 		}
+		$paymentExtraParams['file_based_charge'] = true;
+		$paymentExtraParams['log_stamp'] = $this->getFileStamp();
+		$paymentExtraParams['process_time'] = new Mongodloid_Date($this->now);
+		$paymentExtraParams['file'] = $this->filename;
 		try {
 			$ret = Billrun_PaymentManager::getInstance()->pay('cash', array($paymentParams), $paymentExtraParams);
 		} catch (Exception $e) {

@@ -103,8 +103,14 @@ abstract class Billrun_Bill_Payment extends Billrun_Bill {
 					$this->data['left'] = 0;
 				}
 			}
-			if (isset($options['generated_pg_file_log'])) {
-				$this->data['generated_pg_file_log'] = $options['generated_pg_file_log'];
+			if (isset($options['log_stamp'])) {
+				$this->data['log_stamp'] = $options['log_stamp'];
+			}
+			if (isset($options['process_time'])) {
+				$this->data['process_time'] = $options['process_time'];
+			}
+			if (isset($options['file'])) {
+				$this->data['file'] = $options['file'];
 			}
 			if (isset($options['pg_request'])) {
 				$this->data['pg_request'] = $options['pg_request'];
@@ -251,7 +257,7 @@ abstract class Billrun_Bill_Payment extends Billrun_Bill {
 		$className = Billrun_Bill_Payment::getClassByPaymentMethod($this->getBillMethod());
                 $this->unsetAllPendingLinkedBills();
                 $rawData = $this->getRawData();
-		unset($rawData['_id'], $rawData['generated_pg_file_log']);
+		unset($rawData['_id'], $rawData['log_stamp']);
 		$rawData['due'] = $rawData['due'] * -1;
 		$rawData['cancel'] = $this->getId();
 		$rawData['urt'] = date('c');
