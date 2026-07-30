@@ -34,8 +34,6 @@ class Billrun_Canceller_TransactionsRequestFile {
 	/** Steps completed in the current run (in-memory only). Written to DB only on failure. */
 	protected $completedSteps = [];
 
-	protected $cancelledCount = 0;
-
 	public function __construct($options) {
 		if (empty($options['log_stamp'])) {
 			throw new Exception('Billrun_Canceller_TransactionsRequestFile: missing log_stamp');
@@ -77,22 +75,22 @@ class Billrun_Canceller_TransactionsRequestFile {
 	}
 
 	protected function handleError($ex){
-		// Persist which steps completed so a re-run can resume from where we stopped
-
-		if (!empty($this->completedSteps)) {
-			$stepsSet = [];
-			foreach ($this->completedSteps as $step) {
-				$stepsSet["cancellation_steps.{$step}"] = true;
-			}
-			$this->log->update(['stamp' => $this->logStamp], ['$set' => $stepsSet]);
-		}
 		$message = "Cancellation failed for file {$this->logStamp}: " . $ex->getMessage();
 		Billrun_Factory::log($message, Zend_Log::ALERT);
-		$this->appendLogError($message);
-		$this->log->update(
-			['stamp' => $this->logStamp],
-			['$set' => ['cancellation_status' => Billrun_Generator_PaymentGateway_Custom_TransactionsRequest::CANCELLATION_FAILED_FILE_STATE]]
-		);
+		$update = [
+			'$set' => [
+				'cancellation_status' => Billrun_Generator_PaymentGateway_Custom_TransactionsRequest::CANCELLATION_FAILED_FILE_STATE,
+			],
+			'$push' => ['errors' => $message],
+		];
+		// Persist which steps completed so a re-run can resume from where we stopped
+		foreach ($this->completedSteps as $step) {
+			$update['$set']["cancellation_steps.{$step}"] = true;
+		}
+		$result = $this->log->update(['stamp' => $this->logStamp], $update);
+		if (is_array($result) && (empty($result['ok']) || $result['n'] != 1)) {
+			Billrun_Factory::log("Failed to persist cancellation failure state for file {$this->logStamp}: " . print_r($result, true), Zend_Log::ALERT);
+		}
 		throw $ex;
 	}
 
@@ -196,8 +194,17 @@ class Billrun_Canceller_TransactionsRequestFile {
 			$this->appendLogWarning($message);
 		}
 
+		// Persist the count as part of this step — a crash before mark_cancelled must not
+		// lose it, and a resumed run that skips this step must not overwrite it ($inc, not $set)
+		$result = $this->log->update(
+			['stamp' => $this->logStamp],
+			['$inc' => ['cancellation_cancelled_count' => $cancelledCount]]
+		);
+		if (is_array($result) && (empty($result['ok']) || $result['n'] != 1)) {
+			Billrun_Factory::log("Failed to increment cancellation_cancelled_count for file {$this->logStamp}: " . print_r($result, true), Zend_Log::ALERT);
+		}
+
 		Billrun_Factory::log("Cancelled {$cancelledCount} transactions for file {$this->logStamp}", Zend_Log::INFO);
-		$this->cancelledCount = $cancelledCount;
 		$this->markStepDone(self::STEP_CANCEL_TRANSACTIONS);
 	}
 
@@ -210,15 +217,17 @@ class Billrun_Canceller_TransactionsRequestFile {
 		$logEntry = $this->getLogEntry();
 		$update = [
 			'$set' => [
-				'cancellation_cancelled_count' => $this->cancelledCount,
-				'cancellation_status'          => Billrun_Generator_PaymentGateway_Custom_TransactionsRequest::CANCELLED_FILE_STATE,
-				'cancellation_completed_at'    => new Mongodloid_Date(),
+				'cancellation_status'       => Billrun_Generator_PaymentGateway_Custom_TransactionsRequest::CANCELLED_FILE_STATE,
+				'cancellation_completed_at' => new Mongodloid_Date(),
 			],
 		];
 		if (!empty($logEntry['cancellation_steps'])) {
 			$update['$unset'] = ['cancellation_steps' => ''];
 		}
-		$this->log->update(['stamp' => $this->logStamp], $update);
+		$result = $this->log->update(['stamp' => $this->logStamp], $update);
+		if (is_array($result) && (empty($result['ok']) || $result['n'] != 1)) {
+			Billrun_Factory::log("Failed to mark file {$this->logStamp} as cancelled: " . print_r($result, true), Zend_Log::ALERT);
+		}
 		$this->logEntry = null;
 		Billrun_Factory::log("Finished step mark_cancelled for file {$this->logStamp}", Zend_Log::DEBUG);
 	}
@@ -277,17 +286,13 @@ class Billrun_Canceller_TransactionsRequestFile {
 		return null;
 	}
 
-	protected function appendLogError($message) {
-		$this->log->update(
-			['stamp' => $this->logStamp],
-			['$push' => ['errors' => $message]]
-		);
-	}
-
 	protected function appendLogWarning($message) {
-		$this->log->update(
+		$result = $this->log->update(
 			['stamp' => $this->logStamp],
 			['$push' => ['warnings' => $message]]
 		);
+		if (is_array($result) && (empty($result['ok']) || $result['n'] != 1)) {
+			Billrun_Factory::log("Failed to append warning to log entry of file {$this->logStamp}: " . print_r($result, true), Zend_Log::ALERT);
+		}
 	}
 }

@@ -70,10 +70,7 @@ class CancelTransactionsRequestFileTest extends \Codeception\Test\Unit
 		$this->tester->seeInCollection('log', [
 			'stamp'               => $this->logStamp,
 			'cancellation_status' => 'cancelled',
-		]);
-		$this->tester->dontSeeInCollection('log', [
-			'stamp'              => $this->logStamp,
-			'cancellation_steps' => ['$exists' => true],
+			'cancellation_steps'  => ['$exists' => false],
 		]);
 
 		// Original bill marked cancelled
@@ -103,6 +100,13 @@ class CancelTransactionsRequestFileTest extends \Codeception\Test\Unit
 		$this->runCancelCommand();
 		$this->cli->seeInShellOutput('Cancellation worker finished');
 
+		// delete_remote was already done in the previous run — it must be skipped, not re-run
+		$this->cli->seeInShellOutput('Step delete_remote already done, skipping');
+		$this->cli->dontSeeInShellOutput('Starting step delete_remote');
+		// The remaining steps must still run
+		$this->cli->seeInShellOutput('Starting step cancel_transactions');
+		$this->cli->seeInShellOutput('Starting step mark_cancelled');
+
 		// Should complete: cancel_transactions + mark_cancelled ran
 		$this->tester->seeInCollection('log', [
 			'stamp'               => $this->logStamp,
@@ -117,6 +121,105 @@ class CancelTransactionsRequestFileTest extends \Codeception\Test\Unit
 		// Cancellation payment created
 		$this->tester->seeInCollection('bills', [
 			'cancel' => $txid,
+		]);
+	}
+
+	public function testResumeAfterCrashBeforeMarkCancelled() {
+		// Simulate a previous run that crashed after cancelling the transactions
+		// but before marking the file cancelled — that run already $inc'd the count
+		// when the cancel_transactions step completed
+		$this->insertLogEntry('cancellation_in_progress', [
+			'cancellation_steps' => [
+				'delete_remote'       => true,
+				'cancel_transactions' => true,
+			],
+			'cancellation_cancelled_count' => 1,
+		]);
+		$txid = $this->insertPaymentBill(['cancelled' => true]);
+		$this->insertCancellationPayment($txid);
+
+		$this->runCancelCommand();
+		$this->cli->seeInShellOutput('Cancellation worker finished');
+
+		// Both completed steps must be skipped, only mark_cancelled runs
+		$this->cli->seeInShellOutput('Step delete_remote already done, skipping');
+		$this->cli->seeInShellOutput('Step cancel_transactions already done, skipping');
+		$this->cli->dontSeeInShellOutput('Starting step delete_remote');
+		$this->cli->dontSeeInShellOutput('Starting step cancel_transactions');
+		$this->cli->seeInShellOutput('Starting step mark_cancelled');
+
+		// The count persisted by the crashed run must survive (skipped step must not $inc again),
+		// and cancellation_steps must be cleaned up
+		$this->tester->seeInCollection('log', [
+			'stamp'                        => $this->logStamp,
+			'cancellation_status'          => 'cancelled',
+			'cancellation_cancelled_count' => 1,
+			'cancellation_steps'           => ['$exists' => false],
+		]);
+
+		// The skipped cancel_transactions step must not duplicate the cancellation payment
+		$this->tester->seeNumElementsInCollection('bills', 1, ['cancel' => $txid]);
+	}
+
+	public function testResumeAfterCrashDuringCancelTransactions() {
+		// Simulate a previous run that crashed in the middle of cancel_transactions:
+		// one bill already marked cancelled (its cancellation payment was not saved yet —
+		// payments are bulk-saved at the end of the step), one untouched. The count was
+		// not $inc'd since the step never completed.
+		$this->insertLogEntry('cancellation_in_progress', [
+			'cancellation_steps' => [
+				'delete_remote' => true,
+			],
+		]);
+		$txidDone    = $this->insertPaymentBill(['cancelled' => true]);
+		$txidPending = $this->insertPaymentBill();
+
+		$this->runCancelCommand();
+		$this->cli->seeInShellOutput('Cancellation worker finished');
+
+		$this->cli->seeInShellOutput('Step delete_remote already done, skipping');
+		$this->cli->dontSeeInShellOutput('Starting step delete_remote');
+		$this->cli->seeInShellOutput('Starting step cancel_transactions');
+
+		// The untouched bill gets cancelled now
+		$this->tester->seeInCollection('bills', ['txid' => $txidPending, 'cancelled' => true]);
+		$this->tester->seeInCollection('bills', ['cancel' => $txidPending]);
+		// The half-processed bill gets exactly one cancellation payment via the repair path
+		$this->tester->seeNumElementsInCollection('bills', 1, ['cancel' => $txidDone]);
+
+		// The re-run counts both: the repaired bill and the pending one
+		$this->tester->seeInCollection('log', [
+			'stamp'                        => $this->logStamp,
+			'cancellation_status'          => 'cancelled',
+			'cancellation_cancelled_count' => 2,
+		]);
+	}
+
+	public function testResumeAfterHardKillWithoutPersistedSteps() {
+		// Recovery with no cancellation_steps persisted (hard kill): one bill was already
+		// cancelled and counted by a previous run, another is still pending
+		$this->insertLogEntry('cancellation_in_progress', [
+			'cancellation_cancelled_count' => 1,
+		]);
+		$txidDone = $this->insertPaymentBill(['cancelled' => true]);
+		$this->insertCancellationPayment($txidDone);
+		$txidPending = $this->insertPaymentBill();
+
+		$this->runCancelCommand();
+		$this->cli->seeInShellOutput('Cancellation worker finished');
+
+		// The pending bill gets cancelled now
+		$this->tester->seeInCollection('bills', ['txid' => $txidPending, 'cancelled' => true]);
+		$this->tester->seeInCollection('bills', ['cancel' => $txidPending]);
+		// The already-processed bill is skipped — no duplicate cancellation payment
+		$this->tester->seeNumElementsInCollection('bills', 1, ['cancel' => $txidDone]);
+
+		// The count accumulates: the previous run's 1 + this run's $inc of 1
+		$this->tester->seeInCollection('log', [
+			'stamp'                        => $this->logStamp,
+			'cancellation_status'          => 'cancelled',
+			'cancellation_cancelled_count' => 2,
+			'cancellation_steps'           => ['$exists' => false],
 		]);
 	}
 
@@ -143,21 +246,14 @@ class CancelTransactionsRequestFileTest extends \Codeception\Test\Unit
 		$this->insertLogEntry('cancellation_in_progress');
 		$txid = $this->insertPaymentBill(['cancelled' => true]);
 		// The cancellation payment already exists from a previous run
-		$this->tester->haveInCollection('bills', [
-			'type'      => 'rec',
-			'method'    => 'automatic',
-			'txid'      => 'cancellation_' . $txid,
-			'cancel'    => $txid,
-			'due'       => -100,
-			'aid'       => 1001,
-			'amount'    => 100,
-		]);
+		$this->insertCancellationPayment($txid);
 
 		$this->runCancelCommand();
 		$this->cli->seeInShellOutput('Cancellation worker finished');
 
 		// No duplicate cancellation payment should be created
 		$this->tester->seeNumElementsInCollection('bills', 1, ['cancel' => $txid]);
+		// The skipped bill is not counted by this run ($inc 0 still creates the field)
 		$this->tester->seeInCollection('log', [
 			'stamp'                        => $this->logStamp,
 			'cancellation_status'          => 'cancelled',
@@ -193,6 +289,7 @@ class CancelTransactionsRequestFileTest extends \Codeception\Test\Unit
 		]);
 		foreach ([$txid1, $txid2, $txid3] as $txid) {
 			$this->tester->seeInCollection('bills', ['cancel' => $txid]);
+			$this->tester->seeInCollection('bills', ['txid' => $txid, 'cancelled' => true]);
 		}
 	}
 
@@ -227,6 +324,18 @@ class CancelTransactionsRequestFileTest extends \Codeception\Test\Unit
 			'amount'                => 100,
 		], $extra));
 		return $txid;
+	}
+
+	protected function insertCancellationPayment($txid) {
+		$this->tester->haveInCollection('bills', [
+			'type'      => 'rec',
+			'method'    => 'automatic',
+			'txid'      => 'cancellation_' . $txid,
+			'cancel'    => $txid,
+			'due'       => -100,
+			'aid'       => 1001,
+			'amount'    => 100,
+		]);
 	}
 
 	protected function runCancelCommand($logStamp = null) {
