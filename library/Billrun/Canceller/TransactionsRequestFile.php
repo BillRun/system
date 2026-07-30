@@ -104,6 +104,7 @@ class Billrun_Canceller_TransactionsRequestFile {
 			Billrun_Factory::log("Step delete_remote already done, skipping", Zend_Log::DEBUG);
 			return;
 		}
+		Billrun_Factory::log("Starting step delete_remote for file {$this->logStamp}", Zend_Log::DEBUG);
 		$logEntry = $this->getLogEntry();
 		$fileName = $logEntry['file_name'] ?? '';
 
@@ -113,6 +114,7 @@ class Billrun_Canceller_TransactionsRequestFile {
 			Billrun_Factory::log($message, Zend_Log::WARN);
 			$this->appendLogWarning($message);
 			$this->markStepDone(self::STEP_DELETE_REMOTE);
+			Billrun_Factory::log("Finished step delete_remote for file {$this->logStamp}", Zend_Log::DEBUG);
 			return;
 		}
 
@@ -126,6 +128,7 @@ class Billrun_Canceller_TransactionsRequestFile {
 			$this->appendLogWarning($message);
 		}
 		$this->markStepDone(self::STEP_DELETE_REMOTE);
+		Billrun_Factory::log("Finished step delete_remote for file {$this->logStamp}", Zend_Log::DEBUG);
 	}
 
 	protected function cancelTransactions() {
@@ -133,6 +136,7 @@ class Billrun_Canceller_TransactionsRequestFile {
 			Billrun_Factory::log("Step cancel_transactions already done, skipping", Zend_Log::DEBUG);
 			return;
 		}
+		Billrun_Factory::log("Starting step cancel_transactions for file {$this->logStamp}", Zend_Log::DEBUG);
 
 		$notCancellableQuery = Billrun_Bill::getNotRejectedOrCancelledQuery();
 		// Keep payments already marked cancelled in the scan — a previous run may have crashed
@@ -202,6 +206,7 @@ class Billrun_Canceller_TransactionsRequestFile {
 			Billrun_Factory::log("Step mark_cancelled already done, skipping", Zend_Log::DEBUG);
 			return;
 		}
+		Billrun_Factory::log("Starting step mark_cancelled for file {$this->logStamp}", Zend_Log::DEBUG);
 		$logEntry = $this->getLogEntry();
 		$update = [
 			'$set' => [
@@ -215,6 +220,7 @@ class Billrun_Canceller_TransactionsRequestFile {
 		}
 		$this->log->update(['stamp' => $this->logStamp], $update);
 		$this->logEntry = null;
+		Billrun_Factory::log("Finished step mark_cancelled for file {$this->logStamp}", Zend_Log::DEBUG);
 	}
 
 	// ─── Progress tracking ────────────────────────────────────────────────────
