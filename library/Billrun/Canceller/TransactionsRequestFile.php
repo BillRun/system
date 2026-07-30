@@ -146,47 +146,51 @@ class Billrun_Canceller_TransactionsRequestFile {
 		);
 		$payments = $this->bills->query($query)->cursor();
 
-		$cancelledCount    = 0;
-		$nonCancellable    = [];
-		$cancellationsSave = [];
+		$cancelledCount      = 0;
+		$nonCancellable      = [];
+		$repairCancellations = [];
 
-		foreach ($payments as $rawPayment) {
-			$payment = Billrun_Bill_Payment::getInstanceByData($rawPayment->getRawData());
-			if ($payment->isCancellation() || $payment->isRejected() || $payment->isRejection()) {
-				$message = "Transaction {$payment->getId()} is not cancellable (already a cancellation or rejection). Skipping.";
-				Billrun_Factory::log($message, Zend_Log::ALERT);
-				$nonCancellable[] = $payment->getId();
-				continue;
-			}
-			if ($payment->isCancelled()) {
-				if ($this->cancellationPaymentExists($payment->getId())) {
-					$message = "Transaction {$payment->getId()} is not cancellable (already cancelled). Skipping.";
-					Billrun_Factory::log($message, Zend_Log::ALERT);
+		try {
+			foreach ($payments as $rawPayment) {
+				$payment = Billrun_Bill_Payment::getInstanceByData($rawPayment->getRawData());
+				if ($payment->isCancellation() || $payment->isRejected() || $payment->isRejection()) {
+					$message = "Transaction {$payment->getId()} is not cancellable (already a cancellation or rejection). Skipping.";
+					Billrun_Factory::log($message, Zend_Log::DEBUG);
 					$nonCancellable[] = $payment->getId();
 					continue;
 				}
-				// Marked cancelled by a previous run that crashed before saving the cancellation payment — create it now
-				Billrun_Factory::log("Transaction {$payment->getId()} is marked cancelled but has no cancellation payment. Creating one.", Zend_Log::WARN);
-				$cancellationsSave[] = $payment->getCancellationPayment();
+				if ($payment->isCancelled()) {
+					if ($this->cancellationPaymentExists($payment->getId())) {
+						$message = "Transaction {$payment->getId()} is not cancellable (already cancelled). Skipping.";
+						Billrun_Factory::log($message, Zend_Log::DEBUG);
+						$nonCancellable[] = $payment->getId();
+						continue;
+					}
+					// Marked cancelled by a previous run that crashed before saving the cancellation payment — create it now.
+					// Counted only after the batch save below succeeds, so a failed save is recounted on resume, not double-counted
+					Billrun_Factory::log("Transaction {$payment->getId()} is marked cancelled but has no cancellation payment. Creating one.", Zend_Log::WARN);
+					$repairCancellations[] = $payment->getCancellationPayment();
+					continue;
+				}
+				$payment->cancel();
 				$cancelledCount++;
-				continue;
 			}
-			$cancellationPayment = $payment->getCancellationPayment();
-			$cancellationsSave[] = $cancellationPayment;
-			$payment->markCancelled();
-			$payment->detachPaidBills();
-			$payment->detachPayingBills();
-			$payment->save();
-			$cancelledCount++;
-		}
 
-		if (!empty($cancellationsSave)) {
-			$ret = Billrun_Bill_Payment::savePayments($cancellationsSave);
-			if (!isset($ret['ok']) || !$ret['ok']) {
-				throw new Exception('An error occurred while saving the cancellation payments');
+			if (!empty($repairCancellations)) {
+				$ret = Billrun_Bill_Payment::savePayments($repairCancellations);
+				if (!isset($ret['ok']) || !$ret['ok']) {
+					throw new Exception('An error occurred while saving the cancellation payments');
+				}
+				$cancelledCount += count($repairCancellations);
 			}
+		} catch (Throwable $th) {
+			// Cancellations already persisted must be counted now — the resumed run will
+			// skip them (their cancellation payment exists) and never count them again
+			if ($cancelledCount > 0) {
+				$this->incrementCancelledCount($cancelledCount);
+			}
+			throw new Exception("Cancellation step failed after {$cancelledCount} transactions were cancelled: " . $th->getMessage(), 0, $th);
 		}
-
 
 		if (!empty($nonCancellable)) {
 			$message = "The following transactions could not be cancelled: " . implode(', ', $nonCancellable);
@@ -194,15 +198,7 @@ class Billrun_Canceller_TransactionsRequestFile {
 			$this->appendLogWarning($message);
 		}
 
-		// Persist the count as part of this step — a crash before mark_cancelled must not
-		// lose it, and a resumed run that skips this step must not overwrite it ($inc, not $set)
-		$result = $this->log->update(
-			['stamp' => $this->logStamp],
-			['$inc' => ['cancellation_cancelled_count' => $cancelledCount]]
-		);
-		if (is_array($result) && (empty($result['ok']) || $result['n'] != 1)) {
-			Billrun_Factory::log("Failed to increment cancellation_cancelled_count for file {$this->logStamp}: " . print_r($result, true), Zend_Log::ALERT);
-		}
+		$this->incrementCancelledCount($cancelledCount);
 
 		Billrun_Factory::log("Cancelled {$cancelledCount} transactions for file {$this->logStamp}", Zend_Log::INFO);
 		$this->markStepDone(self::STEP_CANCEL_TRANSACTIONS);
@@ -253,6 +249,21 @@ class Billrun_Canceller_TransactionsRequestFile {
 
 	protected function cancellationPaymentExists($txid) {
 		return $this->bills->query(['cancel' => $txid])->cursor()->limit(1)->count() > 0;
+	}
+
+	/**
+	 * Persist the number of cancelled transactions on the log entry.
+	 * $inc rather than $set — the count accumulates across resumed runs (a run that
+	 * fails mid-step persists its partial count, and the resume adds only its own).
+	 */
+	protected function incrementCancelledCount($count) {
+		$result = $this->log->update(
+			['stamp' => $this->logStamp],
+			['$inc' => ['cancellation_cancelled_count' => $count]]
+		);
+		if (is_array($result) && (empty($result['ok']) || $result['n'] != 1)) {
+			Billrun_Factory::log("Failed to increment cancellation_cancelled_count for file {$this->logStamp}: " . print_r($result, true), Zend_Log::ALERT);
+		}
 	}
 
 	protected function getLogEntry() {

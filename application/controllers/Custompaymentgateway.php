@@ -203,31 +203,37 @@ class CustompaymentgatewayController extends ApiController {
 			return $this->setError('File could not be marked for cancellation - it may already be cancelled or in progress');
 		}
 
-		try {
-			if (Billrun_Jobsmanager::getInstance()->isWorkerEnabled()) {
-				$jobConfig = [
-					'log_stamp'       => $logStamp,
-					'payment_gateway' => $paymentGateway,
-				];
-				if (Billrun_Jobsmanager::getInstance()->push('CancelTransactionsRequestFile', $jobConfig) === false) {
-					$this->revertCancellationStatus($log, $logStamp);
-					return $this->setError('Error: ' . Billrun_Jobsmanager::getInstance()->getLastError());
-				}
-			} else {
-				$cmd = 'php ' . APPLICATION_PATH . '/public/index.php ' . Billrun_Util::getCmdEnvParams()
-					 . ' --cancel_transactions_request_file log_stamp=' . escapeshellarg($logStamp)
-					 . ' payment_gateway=' . escapeshellarg($paymentGateway);
-				Billrun_Util::forkProcessCli($cmd);
+		
+		if (Billrun_Jobsmanager::getInstance()->isWorkerEnabled()) {
+			$jobConfig = [
+				'log_stamp'       => $logStamp,
+				'payment_gateway' => $paymentGateway,
+			];
+			if (Billrun_Jobsmanager::getInstance()->push('CancelTransactionsRequestFile', $jobConfig) === false) {
+				$this->revertCancellationStatus($log, $logStamp);
+				return $this->setError('Error: ' . Billrun_Jobsmanager::getInstance()->getLastError());
 			}
-		} catch (Exception $ex) {
-			$this->revertCancellationStatus($log, $logStamp);
-			return $this->setError('Error: ' . $ex->getMessage());
+		} else {
+			$cmd = 'php ' . APPLICATION_PATH . '/public/index.php ' . Billrun_Util::getCmdEnvParams()
+					. ' --cancel_transactions_request_file log_stamp=' . escapeshellarg($logStamp)
+					. ' payment_gateway=' . escapeshellarg($paymentGateway);
+			if (!Billrun_Util::forkProcessCli($cmd)) {
+				$this->revertCancellationStatus($log, $logStamp);
+				return $this->setError('Error: failed to spawn cancellation process');
+			}
 		}
 
 		Billrun_Factory::log("Cancellation initiated for transactions_request file {$logStamp}", Zend_Log::INFO);
 		$this->setSuccess(['status' => 'Cancellation initiated'], []);
 	}
 
+	/**
+	 * Revert the cancellation marker set by cancelTransactionsRequestFileAction when
+	 * dispatching the cancellation job failed, releasing the in-progress lock so the
+	 * file can be cancelled again.
+	 * @param Mongodloid_Collection $log the log collection
+	 * @param string $logStamp stamp of the transactions request file log entry
+	 */
 	protected function revertCancellationStatus($log, $logStamp) {
 		$log->update(
 			['stamp' => $logStamp],

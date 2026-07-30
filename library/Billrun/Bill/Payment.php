@@ -474,6 +474,29 @@ abstract class Billrun_Bill_Payment extends Billrun_Bill {
 		return $this;
 	}
 
+	/**
+	 * Cancel the payment: mark it as cancelled, detach it from its linked bills,
+	 * save it, and save its cancellation (negative) payment.
+	 * The cancellation payment must be created before the bills are detached, and is
+	 * saved after the payment itself - a crash in between leaves a cancelled payment
+	 * with no cancellation (detectable and repairable), never a cancellation whose
+	 * payment is not marked cancelled (a re-run would then cancel it a second time).
+	 * @return Billrun_Bill_Payment the saved cancellation payment
+	 * @throws Exception when saving the cancellation payment fails
+	 */
+	public function cancel() {
+		$cancellationPayment = $this->getCancellationPayment();
+		$this->markCancelled();
+		$this->detachPaidBills();
+		$this->detachPayingBills();
+		$this->save();
+		$ret = static::savePayments([$cancellationPayment]);
+		if (!isset($ret['ok']) || !$ret['ok']) {
+			throw new Exception("An error occurred while saving the cancellation payment of {$this->getId()}");
+		}
+		return $cancellationPayment;
+	}
+
 	public function getCountry() {
 		return isset($this->data['country']) ? $this->data['country'] : '';
 	}
