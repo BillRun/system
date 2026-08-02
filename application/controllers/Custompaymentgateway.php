@@ -204,23 +204,36 @@ class CustompaymentgatewayController extends ApiController {
 		}
 
 		
-		if (Billrun_Jobsmanager::getInstance()->isWorkerEnabled()) {
-			$jobConfig = [
-				'log_stamp'       => $logStamp,
-				'payment_gateway' => $paymentGateway,
-			];
-			if (Billrun_Jobsmanager::getInstance()->push('CancelTransactionsRequestFile', $jobConfig) === false) {
-				$this->revertCancellationStatus($log, $logStamp);
-				return $this->setError('Error: ' . Billrun_Jobsmanager::getInstance()->getLastError());
+		// Jobsmanager::push only returns false when the job class is missing - real
+		// failures (mongo connection/write errors) throw, so catch Throwable to make
+		// sure the in-progress marker is always released when dispatching fails
+		try {
+			if (Billrun_Jobsmanager::getInstance()->isWorkerEnabled()) {
+				$jobConfig = [
+					'log_stamp'       => $logStamp,
+					'payment_gateway' => $paymentGateway,
+				];
+				if (Billrun_Jobsmanager::getInstance()->push('CancelTransactionsRequestFile', $jobConfig) === false) {
+					$lastError = Billrun_Jobsmanager::getInstance()->getLastError();
+					Billrun_Factory::log("cancelTransactionsRequestFile - failed to push cancellation job for stamp {$logStamp}: {$lastError}", Zend_Log::ERR);
+					$this->revertCancellationStatus($log, $logStamp);
+					return $this->setError('Error: ' . $lastError);
+				}
+			} else {
+				$cmd = 'php ' . APPLICATION_PATH . '/public/index.php ' . Billrun_Util::getCmdEnvParams()
+						. ' --cancel_transactions_request_file log_stamp=' . escapeshellarg($logStamp)
+						. ' payment_gateway=' . escapeshellarg($paymentGateway);
+				if (!Billrun_Util::forkProcessCli($cmd)) {
+					Billrun_Factory::log("cancelTransactionsRequestFile - failed to spawn cancellation process for stamp {$logStamp}", Zend_Log::ERR);
+					$this->revertCancellationStatus($log, $logStamp);
+					return $this->setError('Error: failed to spawn cancellation process');
+				}
 			}
-		} else {
-			$cmd = 'php ' . APPLICATION_PATH . '/public/index.php ' . Billrun_Util::getCmdEnvParams()
-					. ' --cancel_transactions_request_file log_stamp=' . escapeshellarg($logStamp)
-					. ' payment_gateway=' . escapeshellarg($paymentGateway);
-			if (!Billrun_Util::forkProcessCli($cmd)) {
-				$this->revertCancellationStatus($log, $logStamp);
-				return $this->setError('Error: failed to spawn cancellation process');
-			}
+		} catch (Throwable $th) {
+			Billrun_Factory::log($th->getTraceAsString(), Zend_Log::ERR);
+			Billrun_Factory::log("cancelTransactionsRequestFile - failed to dispatch cancellation for stamp {$logStamp}: " . $th->getMessage(), Zend_Log::ERR);
+			$this->revertCancellationStatus($log, $logStamp);
+			return $this->setError('Error: failed to dispatch cancellation process');
 		}
 
 		Billrun_Factory::log("Cancellation initiated for transactions_request file {$logStamp}", Zend_Log::INFO);
@@ -235,14 +248,24 @@ class CustompaymentgatewayController extends ApiController {
 	 * @param string $logStamp stamp of the transactions request file log entry
 	 */
 	protected function revertCancellationStatus($log, $logStamp) {
-		$log->update(
-			['stamp' => $logStamp],
-			['$unset' => [
-				'cancellation_status'     => '',
-				'cancellation_started_by' => '',
-				'cancellation_started_at' => '',
-			]]
-		);
+		try {
+			$result = $log->update(
+				['stamp' => $logStamp],
+				['$unset' => [
+					'cancellation_status'     => '',
+					'cancellation_started_by' => '',
+					'cancellation_started_at' => '',
+				]]
+			);
+			$reverted = ($result['ok'] ?? 0) == 1 && ($result['n'] ?? 0) == 1;
+		} catch (Throwable $th) {
+			Billrun_Factory::log($th->getTraceAsString(), Zend_Log::ERR);
+			Billrun_Factory::log("cancelTransactionsRequestFile - error while reverting cancellation status for stamp {$logStamp}: " . $th->getMessage(), Zend_Log::ERR);
+			$reverted = false;
+		}
+		if (!$reverted) {
+			Billrun_Factory::log("cancelTransactionsRequestFile - failed to revert cancellation status for stamp {$logStamp}, file may be stuck in '" . Billrun_Generator_PaymentGateway_Custom_TransactionsRequest::CANCELLATION_IN_PROGRESS_FILE_STATE . "' and require manual cleanup", Zend_Log::ALERT);
+		}
 	}
 
 	protected function getPermissionLevel() {
