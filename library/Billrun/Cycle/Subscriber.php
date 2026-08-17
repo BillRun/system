@@ -135,16 +135,6 @@ class Billrun_Cycle_Subscriber extends Billrun_Cycle_Common {
 		$ret = array();
 		$sid = $this->sid;
 		$aid = $this->aid;
-
-		$inMemoryLines = $this->cycleAggregator->getInMemoryLines([$sid]);
-		if (!is_null($inMemoryLines)) {
-			foreach ($inMemoryLines as $line) {
-				$ret[$line['stamp']] = $line;
-			}
-			Billrun_Factory::log('Using ' . count($ret) . ' in-memory lines for subscriber ' . $aid . ':' . $sid, Zend_Log::DEBUG);
-			return $ret;
-		}
-
 		$query = array(
 			'aid' => $aid,
 			'sid' => $sid,
@@ -185,6 +175,9 @@ class Billrun_Cycle_Subscriber extends Billrun_Cycle_Common {
 			$bufferCount += $addCount;
 			$cursor = $linesCol->query($query)->cursor()->fields($fields)
 					->sort($sort)->skip($bufferCount)->limit($limit)->timeout(Billrun_Factory::config()->getConfigValue('db.long_queries_timeout',14400000));
+			if ($this->cycleAggregator->isOneTime()) {
+				$cursor->setReadPreference('RP_PRIMARY');
+			}
 			foreach ($cursor as $line) {
 				$ret[$line['stamp']] = $line->getRawData();
 			}
