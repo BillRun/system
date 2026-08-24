@@ -194,6 +194,13 @@ export const sendTestSmsQuery = (recipient) => {
   });
 };
 
+export const testSubscribersAuthQuery = () => ({
+  api: 'testsubscribersauth',
+  options: {
+    method: 'POST',
+  },
+});
+
 export const setInputProcessorQuery = (data, action) => {
   const formData = new FormData();
   formData.append('category', 'file_types');
@@ -216,17 +223,6 @@ export const getInputProcessorActionQuery = (fileType, action) => ({
     { data: JSON.stringify({ file_type: fileType }) },
   ],
 });
-
-export const getExportGeneratorActionQuery = (name, action) => ({
-  api: 'settings',
-  params: [
-    { category: 'export_generators' },
-    { action },
-    { data: JSON.stringify({ name }) },
-  ],
-});
-
-export const saveExportGeneratorQuery = generator => saveSettingsQuery(generator, 'export_generators');
 
 export const getCreditChargeQuery = params => ({
   api: 'credit',
@@ -389,6 +385,8 @@ export const getEntitesQuery = (collection, project = {}, query = {}, sort = nul
     case 'users':
     case 'suggestions':
     case 'bills':
+    case 'export_generators':
+    case 'eventsettings':
       action = 'get';
       break;
     default:
