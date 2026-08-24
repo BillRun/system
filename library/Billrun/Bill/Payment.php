@@ -209,7 +209,7 @@ abstract class Billrun_Bill_Payment extends Billrun_Bill {
 				if (!$payment->getId()) {
 					$payment->setTxid();
 				}
-				$rawPayments[] = $payment->getRawData();
+				$rawPayments[] = $payment->zeroVoidedBalance()->getRawData();
 			}
 			$options = array(
 				'w' => 1,
@@ -261,7 +261,11 @@ abstract class Billrun_Bill_Payment extends Billrun_Bill {
 		$rawData['due'] = $rawData['due'] * -1;
 		$rawData['cancel'] = $this->getId();
 		$rawData['urt'] = date('c');
-		return new $className($rawData);
+		$cancellation = new $className($rawData);
+		// the constructor recomputes left / left_to_pay (updateLeft / updateLeftToPay),
+		// so the zeroing must run on the constructed object - zeroing $rawData
+		// would just be overwritten.
+		return $cancellation->zeroVoidedBalance();
 	}
 
 	public static function getClassByPaymentMethod($paymentMethod) {
@@ -293,7 +297,11 @@ abstract class Billrun_Bill_Payment extends Billrun_Bill {
         if (isset($response['urt'])) {
 			$rawData['force_urt'] = $response['urt'];
 		}
-		return new $className($rawData);
+		$rejection = new $className($rawData);
+		// the constructor recomputes left / left_to_pay (updateLeft / updateLeftToPay),
+		// so the zeroing must run on the constructed object - zeroing $rawData
+		// would just be overwritten.
+		return $rejection->zeroVoidedBalance();
 	}
         
 	public function getId() {
@@ -420,6 +428,7 @@ abstract class Billrun_Bill_Payment extends Billrun_Bill {
 	public function markRejected() {
 		$this->data['rejected'] = true;
 		$this->data['waiting_for_confirmation'] = false;
+		$this->zeroVoidedBalance();
 		$this->detachPaidBills(false, false);
 		$this->detachPayingBills();
                 $this->unsetAllPendingLinkedBills();
@@ -468,6 +477,7 @@ abstract class Billrun_Bill_Payment extends Billrun_Bill {
 
 	public function markCancelled() {
 		$this->data['cancelled'] = true;
+		$this->zeroVoidedBalance();
                 $this->unsetAllPendingLinkedBills();
                 $this->setPending(false);
                 $this->setConfirmationStatus(false);
@@ -631,8 +641,9 @@ abstract class Billrun_Bill_Payment extends Billrun_Bill {
 		];
 		Billrun_Factory::log("Checking if any aids were sent to the function", Zend_Log::DEBUG);
 		if (!empty($chargeOptions['aids'])) {
-			Billrun_Factory::log("Found " . count($chargeOptions['aids']) . " aids in the charge options. Verifying aids array", Zend_Log::DEBUG);
 			self::$aids = Billrun_Util::verify_array($chargeOptions['aids'], 'int');
+			Billrun_Factory::log("Found " . count(self::$aids) . " aids in the charge options. Verifying aids array", Zend_Log::DEBUG);
+
 		}
 		Billrun_Factory::log("Processing size and page options", Zend_Log::DEBUG);
 		$size = !empty($chargeOptions['size']) ? (int) $chargeOptions['size'] : 100;
@@ -879,7 +890,7 @@ abstract class Billrun_Bill_Payment extends Billrun_Bill {
 		return $paymentResponses;
 	}
 
-	protected function getAccountsToCharge($customersAids) {
+	public static function getAccountsToCharge($customersAids) {
 		Billrun_Factory::log("Trying to pull " . count($customersAids) . " accounts" , Zend_Log::DEBUG);
 		$query['aid'] = array(
 			'$in' => $customersAids
@@ -1265,6 +1276,7 @@ abstract class Billrun_Bill_Payment extends Billrun_Bill {
 		$deniedBy[$txId] = $amount;
 		$this->data['denied_by'] = isset($this->data['denied_by']) ? array_merge($this->data['denied_by'], $deniedBy) : $deniedBy;
 		$this->data['denied_amount'] = isset($this->data['denied_amount']) ? $this->data['denied_amount'] + $amount : $amount;
+		$this->zeroVoidedBalance();
 		$this->detachPaidBills();
 		$this->detachPayingBills();
 		$paymentSaved = $this->save();

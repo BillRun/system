@@ -25,10 +25,43 @@ class Mongodloid_Db {
 	 * @return Mongodloid_Collection
 	 */
 	public function getCollection($name) {
-		if (!isset($this->_collections[$name]) || !$this->_collections[$name])
-			$this->_collections[$name] = new Mongodloid_Collection($this->_db->selectCollection($name), $this);
+		if (!isset($this->_collections[$name]) || !$this->_collections[$name]) {
+			$this->_collections[$name] = new Mongodloid_Collection($this->_db->selectCollection($name, ['codec' => null]), $this);
+		}
 
 		return $this->_collections[$name];
+	}
+
+	/**
+	 * method to set the connection-wide read preference at runtime
+	 * subsequent collections fetched from this db inherit it
+	 *
+	 * @param string $readPreference The read preference mode: RP_PRIMARY, RP_PRIMARY_PREFERRED, RP_SECONDARY, RP_SECONDARY_PREFERRED or RP_NEAREST
+	 * @param array $tags An array of zero or more tag sets, where each tag set is itself an array of criteria used to match tags on replica set members
+	 *
+	 * @return mixed self object on success, or FALSE otherwise.
+	 */
+	public function setReadPreference($readPreference, array $tags = []) {
+		$strippedReadPreference = preg_replace('/^RP_/', '', $readPreference);
+		if (defined('MongoDB\Driver\ReadPreference::' . $readPreference)) {
+			$mode = constant('MongoDB\Driver\ReadPreference::' . $readPreference);
+		} else if (defined('MongoDB\Driver\ReadPreference::' . $strippedReadPreference)) {
+			$mode = constant('MongoDB\Driver\ReadPreference::' . $strippedReadPreference);
+		} else if (in_array($readPreference, Mongodloid_Connection::$availableReadPreferences)) {
+			$mode = $readPreference;
+		} else {
+			return false;
+		}
+		try {
+			$readPref = new \MongoDB\Driver\ReadPreference($mode, $tags);
+		} catch (\InvalidArgumentException $e) {
+			return false;
+		}
+		$this->_db = $this->_db->withOptions([
+			'readPreference' => $readPref,
+		]);
+		$this->_collections = [];
+		return $this;
 	}
 
 	public function getName() {
@@ -325,4 +358,14 @@ class Mongodloid_Db {
 		return $this->getCollection($name);
 	}
 
+	/**
+	 * Check if the database environment supports transactions.
+	 * Transactions require MongoDB 4.2+ and a Replica Set or Sharded Cluster (not standalone).
+	 *
+	 * @return boolean
+	 */
+	public function supportsTransactions()
+	{
+		return $this->compareServerVersion('4.2.0', '>=') && !$this->isStandalone();
+	}
 }
