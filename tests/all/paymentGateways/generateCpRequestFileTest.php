@@ -309,7 +309,7 @@ class generateCpRequestFileTest extends \Codeception\Test\Unit
             $this->tester->verifyCollectionRecord('bills', [
                 'aid' => $account['aid'],
                 'dir' => 'fc',
-                'generated_pg_file_log' => ['$exists' => true],
+                'log_stamp' => ['$exists' => true],
                 'pending_covering_amount' => $debt['amount'],
                 'pays.0.id' => $debt['txid'],
                 'pays.0.amount' => ['$eq' => $debt['amount']],
@@ -321,7 +321,7 @@ class generateCpRequestFileTest extends \Codeception\Test\Unit
         $this->tester->verifyCollectionCount('bills', count($amounts), [
             'aid' => $account['aid'],
             'dir' => 'fc',
-            'generated_pg_file_log' => ['$exists' => true],
+            'log_stamp' => ['$exists' => true],
         ]);
     }
 
@@ -376,7 +376,7 @@ class generateCpRequestFileTest extends \Codeception\Test\Unit
             $this->tester->verifyCollectionRecord('bills', [
                 'aid' => $account['aid'],
                 'dir' => 'fc',
-                'generated_pg_file_log' => ['$exists' => true],
+                'log_stamp' => ['$exists' => true],
                 'pays' => ['$elemMatch' => ['id' => $debt['txid'], 'amount' => $debt['amount']]],
             ]);
         }
@@ -386,7 +386,7 @@ class generateCpRequestFileTest extends \Codeception\Test\Unit
         $this->tester->verifyCollectionCount('bills', 1, [
             'aid' => $account['aid'],
             'dir' => 'fc',
-            'generated_pg_file_log' => ['$exists' => true],
+            'log_stamp' => ['$exists' => true],
         ]);
     }
 
@@ -435,7 +435,7 @@ class generateCpRequestFileTest extends \Codeception\Test\Unit
             $this->tester->verifyCollectionRecord('bills', [
                 'aid' => $account['aid'],
                 'dir' => 'fc',
-                'generated_pg_file_log' => ['$exists' => true],
+                'log_stamp' => ['$exists' => true],
                 'pending_covering_amount' => $debt['amount'],
                 'pays.0.id' => $debt['txid'],
                 'pays.0.amount' => ['$eq' => $debt['amount']],
@@ -447,7 +447,7 @@ class generateCpRequestFileTest extends \Codeception\Test\Unit
         $this->tester->verifyCollectionCount('bills', count($amounts), [
             'aid' => $account['aid'],
             'dir' => 'fc',
-            'generated_pg_file_log' => ['$exists' => true],
+            'log_stamp' => ['$exists' => true],
         ]);
     }
 
@@ -489,7 +489,7 @@ class generateCpRequestFileTest extends \Codeception\Test\Unit
         $this->tester->verifyCollectionCount('bills', 6, [
             'aid' => $aid,
             'dir' => 'fc',
-            'generated_pg_file_log' => ['$exists' => true],
+            'log_stamp' => ['$exists' => true],
         ]);
 
         // (b) the fc payments, read in creation order (their own ascending txid ==
@@ -546,7 +546,7 @@ class generateCpRequestFileTest extends \Codeception\Test\Unit
         // later batch.
         $this->tester->verifyCollectionCount('bills', 3, [
             'dir' => 'fc',
-            'generated_pg_file_log' => ['$exists' => true],
+            'log_stamp' => ['$exists' => true],
         ]);
 
         // (b) each account's single fc aggregates all three of its debts (invoice +
@@ -555,7 +555,7 @@ class generateCpRequestFileTest extends \Codeception\Test\Unit
             $this->tester->verifyCollectionRecord('bills', [
                 'aid' => $accAid,
                 'dir' => 'fc',
-                'generated_pg_file_log' => ['$exists' => true],
+                'log_stamp' => ['$exists' => true],
                 'pays' => ['$size' => 3],
             ]);
             $this->tester->verifyCollectionRecord('bills', [
@@ -620,13 +620,13 @@ class generateCpRequestFileTest extends \Codeception\Test\Unit
         // remaining bills are pulled.
         $this->tester->verifyCollectionCount('bills', count($invoiceIds), [
             'dir' => 'fc',
-            'generated_pg_file_log' => ['$exists' => true],
+            'log_stamp' => ['$exists' => true],
         ]);
         foreach ($aidByInvoice as $invoiceId => $accAid) {
             $this->tester->verifyCollectionRecord('bills', [
                 'aid' => $accAid,
                 'dir' => 'fc',
-                'generated_pg_file_log' => ['$exists' => true],
+                'log_stamp' => ['$exists' => true],
                 'pays' => ['$elemMatch' => ['id' => $invoiceId]],
             ]);
         }
@@ -697,7 +697,7 @@ class generateCpRequestFileTest extends \Codeception\Test\Unit
      * @return array raw fc bill documents
      */
     protected function getGeneratedFcBillsSortedByTxid($aid = null) {
-        $query = ['dir' => 'fc', 'generated_pg_file_log' => ['$exists' => true]];
+        $query = ['dir' => 'fc', 'log_stamp' => ['$exists' => true]];
         if (!is_null($aid)) {
             $query['aid'] = (int) $aid;
         }
