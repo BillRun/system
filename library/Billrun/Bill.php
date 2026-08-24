@@ -1722,11 +1722,12 @@ abstract class Billrun_Bill {
 		}
 		$paymentData = $this->getRawData();
 		foreach ($fields as $path => $value) {
-			if (!in_array($path, $mergeToExistingArray) || in_array($path, $mergeToExistingArray) && empty(Billrun_Util::getIn($paymentData, $path))) {
+			$currentValue = Billrun_Util::getIn($paymentData, $path);
+			if (!in_array($path, $mergeToExistingArray) || empty($currentValue)
+				|| !is_array($currentValue) || !is_array($value)) {
 				Billrun_Util::setIn($paymentData, $path, $value);
 			} else {
-				$currentArray = Billrun_Util::getIn($paymentData, $path);
-				$merged = array_merge_recursive($currentArray, $value);
+				$merged = array_merge_recursive($currentValue, $value);
 				$merged = array_map(function($v) {
 					if (!is_array($v)) {
 						return $v;
