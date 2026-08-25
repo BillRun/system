@@ -33,6 +33,7 @@ import {
   setPaymentGateway,
   setFileType,
   cancelTransactionsRequestFile,
+  getBatchPaymentFiles,
 } from "@/actions/paymentFilesActions";
 import { gotEntity } from '@/actions/entityActions';
 import { setPageTitle } from '@/actions/guiStateActions/pageActions';
@@ -74,6 +75,7 @@ class RequestPaymentFiles extends Component {
     autoReloadCount: 0,
     showCancelWarning: false,
     cancelTarget: null,
+    expandedBatches: Map(),
   };
 
   componentDidMount() {
@@ -95,6 +97,7 @@ class RequestPaymentFiles extends Component {
     if (isRequiredChanged) {
       this.props.dispatch(cleanRunningRequestPaymentFiles());
       this.props.dispatch(cleanRequestPaymentFilesTable());
+      this.collapseAllBatches();
     }
     // if Payment Gateway or File Type was changed, stop auto reload
     if (isRequiredChanged && this.reloadTableTimeout) {
@@ -168,27 +171,71 @@ class RequestPaymentFiles extends Component {
   };
 
   onShowDetails = (data) => {
+    const isBatch = this.isBatchRow(data);
     const config = {
-      title: `Details of ${this.getLabel("stamp").toLowerCase()} ${data.get("stamp", "")}`,
+      title: isBatch
+        ? `Details of ${this.getLabel("batch_id").toLowerCase()} ${data.get("stamp", "")}`
+        : `Details of ${this.getLabel("stamp").toLowerCase()} ${data.get("stamp", "")}`,
       labelCancel: "Hide",
       showOnOk: false,
       skipConfirmOnClose: true,
     };
-    const fields = fromJS(this.getDetailsFields()).map(this.fixDetailsFields);
+    const fields = fromJS(isBatch ? this.getBatchDetailsFields() : this.getDetailsFields()).map(this.fixDetailsFields);
     const values = data.map(this.fixDetailsValues);
     const item = Map({ values, fields: fields });
     return this.props.dispatch(showFormModal(item, PaymentFileDetails, config));
   };
 
+  isBatchRow = (item) => item.get('is_batch_log', false) === true;
+
+  isBatchExpanded = (item) => this.state.expandedBatches.has(item.get('stamp', ''));
+
+  onExpandBatch = (item) => {
+    const batchId = item.get('stamp', '');
+    this.props.dispatch(getBatchPaymentFiles(batchId, this.getProjectFields()))
+      .then((files) => {
+        this.setState((prevState) => ({ expandedBatches: prevState.expandedBatches.set(batchId, files) }));
+      })
+      .catch(() => {});
+  };
+
+  onCollapseBatch = (item) => {
+    const batchId = item.get('stamp', '');
+    this.setState((prevState) => ({ expandedBatches: prevState.expandedBatches.delete(batchId) }));
+  };
+
+  collapseAllBatches = () => {
+    this.setState(() => ({ expandedBatches: Map() }));
+  };
+
+  // a data reload must not collapse open batches - their nested file rows are
+  // re-fetched instead (e.g. a just-cancelled file's status)
+  refreshExpandedBatches = () => {
+    this.state.expandedBatches.keySeq().forEach((batchId) => {
+      this.props.dispatch(getBatchPaymentFiles(batchId, this.getProjectFields()))
+        .then((files) => {
+          this.setState((prevState) => (
+            prevState.expandedBatches.has(batchId)
+              ? { expandedBatches: prevState.expandedBatches.set(batchId, files) }
+              : null
+          ));
+        })
+        .catch(() => {});
+    });
+  };
+
   onListRefresh = () => {
     const { paymentGateway, fileType } = this.props;
     this.fetchRunningPaymentFiles(paymentGateway, fileType);
+    this.refreshExpandedBatches();
   };
 
   getListActions = () => [{ type: "refresh" }];
 
   getRowActions = () => {
     return [
+      { type: "expand", onClick: this.onExpandBatch, helpText: "Show the batch files", show: (item) => this.isBatchRow(item) && !this.isBatchExpanded(item) },
+      { type: "collapse", onClick: this.onCollapseBatch, helpText: "Hide the batch files", show: (item) => this.isBatchRow(item) && this.isBatchExpanded(item) },
       { type: "view", onClick: this.onShowDetails, helpText: "Details", onClickColumn: "stamp" },
       { type: "report", onClick: this.goToReport, helpText: this.getHelpTextForReport, show: this.isFinished, enable: this.getAffectsBills},
       { type: "cancel", onClick: this.onClickCancelFile, helpText: "Cancel File", show: this.isCancellable, enable: this.isCancellable },
@@ -203,8 +250,14 @@ class RequestPaymentFiles extends Component {
     const { reportBillsFields, paymentGateway } = this.props;
     const keyCreationTime = uuid.v4();
     const entity = "bills";
+    const isBatch = this.isBatchRow(line);
+    // a batch level row reports all the bills of the batch (by batch_id),
+    // a file level row reports the bills of that file only (by log_stamp)
+    const reportCondition = isBatch
+      ? { field: "batch_id", op: "in", value: line.get('stamp', ''), type: "string", entity: entity }
+      : { field: "log_stamp", op: "in", value: line.get('stamp', ''), type: "string", entity: entity };
     let report = {
-      key: `File name: ${line.get('file_name', '')}`,
+      key: isBatch ? `Batch ID: ${line.get('stamp', '')}` : `File name: ${line.get('file_name', '')}`,
       entity: entity,
       type: 0,
       columns: [
@@ -219,7 +272,7 @@ class RequestPaymentFiles extends Component {
         { key: uuid.v4(), field_name: "due", label: "Due Amount (Sum)", op: "", entity: entity},
       ],
       conditions: [
-        { field: "log_stamp", op: "in", value: line.get('stamp', ''), type: "string", entity: entity },
+        reportCondition,
         { field: "rejection", op: "ne", value: true, type: "boolean", entity: "bills" },
       ],
       sorts: [
@@ -299,9 +352,13 @@ class RequestPaymentFiles extends Component {
 
   getDetailsFields = () => [
     { field_name: 'stamp' },
+    { field_name: 'batch_id' },
     { field_name: 'creation_time', type: 'datetime' },
     { field_name: 'parameters_string', multiple: true },
+    { field_name: 'entities_loaded' },
+    { field_name: 'entities_treated' },
     { field_name: 'transactions' },
+    { field_name: 'total_amount' },
     { field_name: 'start_process_time', type: 'datetime' },
     { field_name: 'process_time', type: 'datetime' },
     { field_name: 'file_name' },
@@ -312,6 +369,28 @@ class RequestPaymentFiles extends Component {
     { field_name: 'affects_bills' },
   ];
 
+  getBatchDetailsFields = () => [
+    { field_name: 'stamp', title: this.getLabel('batch_id') },
+    { field_name: 'creation_time', type: 'datetime' },
+    { field_name: 'parameters_string', multiple: true },
+    { field_name: 'files_count' },
+    { field_name: 'entities_loaded' },
+    { field_name: 'entities_treated' },
+    { field_name: 'transactions' },
+    { field_name: 'total_amount' },
+    { field_name: 'start_process_time', type: 'datetime' },
+    { field_name: 'process_time', type: 'datetime' },
+    { field_name: 'created_by' },
+    { field_name: 'errors', multiple: true, lineBreaks: true},
+    { field_name: 'warnings', multiple: true },
+    { field_name: 'info', multiple: true },
+    { field_name: 'affects_bills' },
+  ];
+
+  parserFileName = (item) => (this.isBatchRow(item)
+    ? `${item.get('files_count', 0)} files`
+    : item.get('file_name', ''));
+
   getTableFields = () => [
     { id: "status", title: this.getLabel("status"), parser: this.parserStatus, cssClass: "state text-center" },
     { id: "stamp", title: this.getLabel("stamp") },
@@ -320,7 +399,7 @@ class RequestPaymentFiles extends Component {
     { id: "transactions", title: this.getLabel("transactions") },
     { id: "start_process_time", title: this.getLabel("start_process_time"), type: "mongodatetime", cssClass: "long-date" },
     { id: "process_time", title: this.getLabel("process_time"), type: "mongodatetime", cssClass: "long-date" },
-    { id: "file_name", title: this.getLabel("file_name") },
+    { id: "file_name", title: this.getLabel("file_name"), parser: this.parserFileName },
     { id: "created_by", title: this.getLabel("created_by") },
     { id: "errors", title: this.getLabel("errors"), parser: this.parserError },
   ];
@@ -339,6 +418,12 @@ class RequestPaymentFiles extends Component {
     info: 1,
     affects_bills: 1,
     cancellation_status: 1,
+    is_batch_log: 1,
+    batch_id: 1,
+    files_count: 1,
+    total_amount: 1,
+    entities_loaded: 1,
+    entities_treated: 1,
   });
 
   getDefaultSort = () => Map({ creation_time: -1 });
@@ -458,7 +543,9 @@ class RequestPaymentFiles extends Component {
 
   isCancelled = (item) => item.get('cancellation_status', '') === 'cancelled';
 
+  // cancellation stays a per-file operation - not available on batch level rows
   isCancellable = (item) =>
+    !this.isBatchRow(item) &&
     item.get('affects_bills', true) === true &&
     item.get('process_time', '') !== '' &&
     !this.isCancellationInProgress(item) &&
@@ -526,6 +613,7 @@ class RequestPaymentFiles extends Component {
     const { paymentGateway, fileType } = this.props;
     this.setState(() => ({ refreshString: moment().format() }));
     this.fetchRunningPaymentFiles(paymentGateway, fileType);
+    this.refreshExpandedBatches();
   };
 
   renderPanelHeader = () => {
@@ -556,7 +644,7 @@ class RequestPaymentFiles extends Component {
 
   render() {
     const { paymentGateway, fileType, paymentGatewayOptions, fileTypeOptionsOptions } = this.props;
-    const { refreshString, showCancelWarning } = this.state;
+    const { refreshString, showCancelWarning, expandedBatches } = this.state;
     const fileTypeOptions = fileTypeOptionsOptions.get(paymentGateway, []);
     const disabledFileType = paymentGateway === '';
     const showTable = paymentGateway !== '' && fileType !== '';
@@ -607,6 +695,9 @@ class RequestPaymentFiles extends Component {
                 source: 'custom_payment_files',
                 cpg_name: paymentGateway,
                 cpg_file_type: fileType,
+                // only split files carry batch_id - they show nested under their
+                // batch row (the batch log itself has no batch_id, only is_batch_log)
+                batch_id: { $exists: false },
               }}
               // filterFields={this.getFilterFields()}
               tableFields={this.getTableFields()}
@@ -616,6 +707,8 @@ class RequestPaymentFiles extends Component {
               defaultSort={this.getDefaultSort()}
               refreshString={refreshString}
               onListRefresh={this.onListRefresh}
+              subItems={expandedBatches}
+              subItemsKeyField="stamp"
             />
           </Col>
         )}

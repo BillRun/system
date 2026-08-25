@@ -20,6 +20,8 @@ class List extends Component {
     onSort: PropTypes.func,
     sort: PropTypes.instanceOf(Immutable.Map),
     actions: PropTypes.arrayOf(PropTypes.object),
+    subItems: PropTypes.instanceOf(Immutable.Map),
+    subItemsKeyField: PropTypes.string,
   };
 
   static defaultProps = {
@@ -32,6 +34,8 @@ class List extends Component {
     enableEnabled: false,
     onClickEnabled: () => {},
     actions: [],
+    subItems: Immutable.Map(),
+    subItemsKeyField: '',
   };
 
   displayByType(field, entity) {
@@ -166,6 +170,8 @@ class List extends Component {
       enableEnabled,
       onClickEnabled,
       actions,
+      subItems,
+      subItemsKeyField,
     } = this.props;
 
     let table_header = fields.map((field, key) => {
@@ -228,46 +234,57 @@ class List extends Component {
       <Tooltip id="tooltip">{ editText || 'Edit'}</Tooltip>
     );
 
+    const renderTableRow = (entity, rowKey, isSubRow = false) => (
+      <tr key={rowKey/*eslint-disable-line react/no-array-index-key*/} className={classNames({ 'disabled disabled-bg': !entity.get('enabled', true), 'sub-row': isSubRow })}>
+        { enableEnabled && (
+          <td className="edit-tb">
+            <input type="checkbox" checked={entity.get('enabled', true)} onChange={onClickEnabled.bind(this, entity)} />
+          </td>
+        )}
+        { this.buildRow(entity, fields) }
+        { edit && (
+          <td className="edit-tb">
+            <button className="btn btn-link" onClick={onClickEdit.bind(this, entity)}>
+              { editText
+                ? editText
+                : (
+                  <OverlayTrigger overlay={editTooltip} placement="left">
+                    <i className="fa fa-pencil" />
+                  </OverlayTrigger>
+              )}
+            </button>
+          </td>
+        )}
+        { enableRemove && (
+          <td className="edit-tb">
+            <Button onClick={onClickRemove.bind(this, entity)} size="sm" variant="outline-secondary" className="pull-left" >
+              <i className="fa fa-trash-o danger-red" />&nbsp;Remove
+            </Button>
+          </td>
+        )}
+        { actions.length > 0 && (
+          <td className="td-actions">
+            <Actions actions={actions} data={entity} />
+          </td>
+        )}
+      </tr>
+    );
+
     const table_body = !items
       ? null
       : (items.size < 1
         ? (<tr><td colSpan={colSpan} style={{ textAlign: 'center' }}>No items found</td></tr>)
-        : items.map((entity, index) => (
-            <tr key={index/*eslint-disable-line react/no-array-index-key*/} className={entity.get('enabled', true) ? '' : 'disabled disabled-bg'}>
-              { enableEnabled && (
-                <td className="edit-tb">
-                  <input type="checkbox" checked={entity.get('enabled', true)} onChange={onClickEnabled.bind(this, entity)} />
-                </td>
-              )}
-              { this.buildRow(entity, fields) }
-              { edit && (
-                <td className="edit-tb">
-                  <button className="btn btn-link" onClick={onClickEdit.bind(this, entity)}>
-                    { editText
-                      ? editText
-                      : (
-                        <OverlayTrigger overlay={editTooltip} placement="left">
-                          <i className="fa fa-pencil" />
-                        </OverlayTrigger>
-                    )}
-                  </button>
-                </td>
-              )}
-              { enableRemove && (
-                <td className="edit-tb">
-                  <Button onClick={onClickRemove.bind(this, entity)} size="sm" variant="outline-secondary" className="pull-left" >
-                    <i className="fa fa-trash-o danger-red" />&nbsp;Remove
-                  </Button>
-                </td>
-              )}
-              { actions.length > 0 && (
-                <td className="td-actions">
-                  <Actions actions={actions} data={entity} />
-                </td>
-              )}
-            </tr>
-          ),
-        )
+        : items.reduce((rows, entity, index) => {
+            rows.push(renderTableRow(entity, index));
+            // optionally nest sub rows (e.g. the files of an expanded batch) under their parent row
+            const subKey = subItemsKeyField !== '' ? entity.get(subItemsKeyField, null) : null;
+            if (subKey !== null && subItems.has(subKey)) {
+              subItems.get(subKey, Immutable.List()).forEach((subEntity, subIndex) => {
+                rows.push(renderTableRow(subEntity, `${index}-sub-${subIndex}`, true));
+              });
+            }
+            return rows;
+          }, [])
       );
 
     return (

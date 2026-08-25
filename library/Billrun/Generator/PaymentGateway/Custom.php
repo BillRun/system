@@ -582,9 +582,17 @@ abstract class Billrun_Generator_PaymentGateway_Custom {
             $logFile->updateLogFileField('path', $filePath);
             $logFile->updateLogFileField('start_upload_time', new Mongodloid_Date());
             $logFile->saveLogFileFields();
-            $res = $connection->export($fileName);
+            $exportError = '';
+            try {
+                $res = $connection->export($fileName);
+            } catch (Throwable $ex) {
+                // one file's upload failure must not abort the upload of the
+                // batch's remaining files
+                $res = false;
+                $exportError = ': ' . $ex->getMessage();
+            }
             if (!$res) {
-                $message = 'Failed moving file ' . $fileName;
+                $message = 'Failed moving file ' . $fileName . $exportError;
                 Billrun_Factory::log()->log($message, Zend_Log::ALERT);
                 $logFile->updateLogFileField('errors', $message);
                 $logFile->saveLogFileFields();

@@ -532,8 +532,23 @@ export const runningPaymentFilesListQuery = (paymentGateway, fileType) => ({
   ],
 });
 
-export const runningRequestPaymentFilesListQuery = (paymentGateway, fileType) => 
+export const runningRequestPaymentFilesListQuery = (paymentGateway, fileType) =>
   runningPaymentFilesListQuery(paymentGateway, fileType);
+
+export const batchPaymentFilesListQuery = (batchId, project = {}) => ({
+  action: 'get',
+  entity: 'log',
+  params: [
+    { page: 0 },
+    { size: 9999 },
+    { project: JSON.stringify(project) },
+    { sort: JSON.stringify({ creation_time: 1 }) },
+    { query: JSON.stringify({
+      source: 'custom_payment_files',
+      batch_id: batchId,
+    }) },
+  ],
+});
 
 export const runningResponsePaymentFilesListQuery = (paymentGateway, fileType) => ({
   action: 'get',
