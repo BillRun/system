@@ -11,6 +11,13 @@
  */
 abstract class Billrun_Generator_PaymentGateway_Custom {
 
+    /**
+     * Safety cap on the files one run may generate (overridable per file type via
+     * the generator's max_files setting) - a run can never loop into generating
+     * files endlessly, whatever the max_records configuration or data state is.
+     */
+    const GENERATOR_MAX_FILES_PER_RUN = 1000;
+
     use Billrun_Traits_Api_FlexibleOperationsLock {
         // Alias to flexibleLock/flexibleRelease and demote the originals to private so the
         // subclass Billrun_Generator_PaymentGateway_Custom_TransactionsRequest can declare its
@@ -41,7 +48,22 @@ abstract class Billrun_Generator_PaymentGateway_Custom {
 	protected $billSavedFields = array();
 	protected $mandatory_fields_per_entity = [];
     public $aid_to_lock = null;
-    
+
+    /**
+     * Batch (multi-file) generation context - one command run = one batch (BRCD-5456).
+     * When the run rolls past max_records into a second file, a separate
+     * batch/parent log record ($batchLogFile) is created through the same creation
+     * path as any file log: $batchId is its own stamp, every file log (the first
+     * one retroactively) and all the run's bills carry it, and the parent is
+     * flagged is_batch_log and accumulates the run's totals (saved once, at the end).
+     */
+    protected $batchId;
+    protected $batchLogFile;
+    protected $batchFinalized = false;
+    protected $hasMoreRecords = false;
+    protected $generatedFiles = array();
+    protected $fileEntitiesLoaded = 0;
+
     public function __construct($options) {
         if (!isset($options['file_type'])) {
             throw new Exception('Missing file type');
@@ -57,7 +79,54 @@ abstract class Billrun_Generator_PaymentGateway_Custom {
 		$this->now = time();
     }
 
+    /**
+     * The per-file data loading, implemented by the concrete generators.
+     * Must fill $this->data with up to max_records entries, and set
+     * $this->hasMoreRecords when the run should continue to another file.
+     */
+    abstract public function load();
+
+    /**
+     * Generate all the files of the run: the file whose data was already loaded,
+     * and, as long as the loader reports more records (max_records reached), roll
+     * to a new file (new log record, new file generator) and load/generate again.
+     * Each file's stats are accumulated into the batch/parent log record (BRCD-5456).
+     */
     public function generate() {
+        $maxFiles = !empty($this->configByType['generator']['max_files']) ? (int) $this->configByType['generator']['max_files'] : self::GENERATOR_MAX_FILES_PER_RUN;
+        try {
+            $this->generateCurrentFile();
+            while ($this->hasMoreRecords) {
+                if (count($this->generatedFiles) >= $maxFiles) {
+                    $message = 'Reached the maximum of ' . $maxFiles . ' generated files per run for file type ' . $this->configByType['file_type'] . '. Stopping with records left to export - the next run will continue with the remaining records.';
+                    Billrun_Factory::log()->log($message, Zend_Log::ALERT);
+                    if (!empty($this->batchLogFile)) {
+                        $this->finalizeBatchLog($message);
+                    } else {
+                        $this->logFile->updateLogFileField('errors', $message);
+                        $this->logFile->saveLogFileFields();
+                    }
+                    break;
+                }
+                $this->prepareNextFile();
+                $this->load();
+                $this->generateCurrentFile();
+            }
+        } catch (Exception $ex) {
+            if (!empty($this->batchLogFile)) {
+                $message = 'Batch ' . $this->batchId . ' stopped after ' . count($this->generatedFiles) . ' file(s): ' . $ex->getMessage();
+                Billrun_Factory::log()->log($message, Zend_Log::ALERT);
+                $this->finalizeBatchLog($message);
+            }
+            throw $ex;
+        }
+        $this->finalizeBatchLog();
+    }
+
+    /**
+     * Generate the file from the currently loaded data - the pre-batch generate() body.
+     */
+    protected function generateCurrentFile() {
         $fileName = $this->getFilename();
         $this->fileGenerator->setFileName($fileName);
         $this->fileGenerator->setFilePath($this->localDir);
@@ -65,9 +134,143 @@ abstract class Billrun_Generator_PaymentGateway_Custom {
         $this->fileGenerator->setDataRows($this->data);
         $this->fileGenerator->setTrailerRows($this->trailers);
         $this->fileGenerator->generate();
-        $this->logFile->updateLogFileField('transactions', $this->fileGenerator->getTransactionsCounter());
-		$this->logFile->updateLogFileField('process_time', new Mongodloid_Date($this->now));
+        $this->updateLogGenerationSummary($this->logFile);
+        $this->updateLogSummaryInfo($this->logFile);
+		$this->logFile->setProcessTime();
         $this->logFile->saveLogFileFields();
+        $this->generatedFiles[] = array('file_name' => $fileName, 'log_file' => $this->logFile);
+        if (!empty($this->batchLogFile)) {
+            // the batch/parent log accumulates every member file's stats through the
+            // same call (in memory - it is saved once, at finalizeBatchLog)
+            $this->updateLogGenerationSummary($this->batchLogFile);
+        }
+    }
+
+    /**
+     * Reset the per-file state and open the next file of the batch (new log
+     * record, new file generator). Called between files when max_records was hit.
+     */
+    protected function prepareNextFile() {
+        $this->createBatchLogIfNeeded();
+        Billrun_Factory::log()->log('Batch ' . $this->batchId . ': max records reached, rolling to file #' . (count($this->generatedFiles) + 1), Zend_Log::INFO);
+        $this->fileName = null;
+        $this->data = array();
+        $this->headers = array();
+        $this->trailers = array();
+        $this->transactionsTotalAmount = 0;
+        $this->file_transactions_counter = 0;
+        $this->file_record_counter = 0;
+        $this->billSavedFields = array();
+        $this->fileEntitiesLoaded = 0;
+        $this->initFileGenerationContext(true);
+    }
+
+    /**
+     * Build the per-file generation context: per-file log record, its fields and
+     * the file generator. Implemented by the concrete generators; called both on
+     * construction (first file) and on every batch file rollover.
+     *
+     * @param bool $isBatchMember true when the file is part of a multi-file batch -
+     * only then the per-file log record carries the batch_id
+     */
+    abstract protected function initFileGenerationContext($isBatchMember = false);
+
+    /**
+     * The display/query fields every custom payment files log record carries -
+     * the per-file logs and the batch/parent log get them through the same call.
+     *
+     * @param Billrun_LogFile_CustomPaymentGateway $logFile the log record to update
+     */
+    abstract protected function updateLogCommonFields($logFile);
+
+    /**
+     * Create the batch/parent log record, once the run rolls into a second file -
+     * through the same creation path as any file log, so its own natural stamp is
+     * the run's batch_id. The batch log carries no batch_id field itself: batch_id
+     * marks the member file logs and the run's bills, so its presence alone
+     * identifies a batch member, while the parent is identified by the
+     * is_batch_log flag. The first file's log and bills, created before the split
+     * was known, get the batch_id retroactively, and the batch log is seeded with
+     * the first file's counters (the per-file state is still the first file's here).
+     */
+    protected function createBatchLogIfNeeded() {
+        if (!empty($this->batchLogFile)) {
+            return;
+        }
+        $this->batchLogFile = $this->createCpgLogFile();
+        $this->batchId = $this->batchLogFile->getStamp();
+        Billrun_Factory::log('Run splits on max_records: created the batch parent log, its stamp is the batch_id: ' . $this->batchId, Zend_Log::INFO);
+        $this->updateLogCommonFields($this->batchLogFile);
+        $this->batchLogFile->updateLogFileField('start_process_time', $this->logFile->getLogFileFieldValue('start_process_time'));
+        $this->updateLogGenerationSummary($this->batchLogFile);
+        // the first file's log and its bills were created before the split was
+        // known - link them to the batch retroactively (every bill's log_stamp is
+        // its own file's stamp)
+        $this->logFile->updateLogFileField('batch_id', $this->batchId);
+        $this->logFile->saveLogFileFields();
+        $this->bills->update(array('log_stamp' => $this->logFile->getStamp()), array('$set' => array('batch_id' => $this->batchId)), array('multiple' => true));
+    }
+
+    /**
+     * Add the just-generated file's counters onto a log record (in memory -
+     * saving is the caller's concern). The file's own log gets its stats this
+     * way, and the batch/parent log accumulates every member file's stats through
+     * the very same call - a new stat field is added here once. The batch-only
+     * fields (is_batch_log, files_count) stay in finalizeBatchLog.
+     *
+     * @param Billrun_LogFile_CustomPaymentGateway $logFile the log record to update
+     */
+    protected function updateLogGenerationSummary($logFile) {
+        $logFile->updateLogFileField(null, null, array(
+            'entities_loaded' => $logFile->getLogFileFieldValue('entities_loaded', 0) + $this->fileEntitiesLoaded,
+            'entities_treated' => $logFile->getLogFileFieldValue('entities_treated', 0) + count($this->data),
+            'transactions' => $logFile->getLogFileFieldValue('transactions', 0) + $this->fileGenerator->getTransactionsCounter(),
+            'total_amount' => $logFile->getLogFileFieldValue('total_amount', 0) + $this->transactionsTotalAmount,
+        ));
+    }
+
+    /**
+     * Compose the human readable info lines from the log record's own accumulated
+     * counters - called exactly once per log record, at its close (a file log at
+     * file close, the batch/parent log at finalize), so every log carries a
+     * single loaded/treated pair.
+     *
+     * @param Billrun_LogFile_CustomPaymentGateway $logFile the log record to update
+     */
+    protected function updateLogSummaryInfo($logFile) {
+        $logFile->updateLogFileField('info', 'generator entities loaded: ' . $logFile->getLogFileFieldValue('entities_loaded', 0));
+        $logFile->updateLogFileField('info', 'generator entities treated: ' . $logFile->getLogFileFieldValue('entities_treated', 0));
+    }
+
+    /**
+     * Close the batch/parent log record: the is_batch_log flag, the files count
+     * and its generation end time - and the single field-updates DB save of the
+     * run (the stats were already accumulated onto it, in memory, by
+     * updateLogGenerationSummary as each file closed). Every member file's errors
+     * stay on its own log record only - the batch log carries only the run-level
+     * (abort) errors. No-op for a single-file run (no batch log was created).
+     * Safe to call more than once - later calls only append the extra error.
+     */
+    protected function finalizeBatchLog($errorMessage = null) {
+        if (empty($this->batchLogFile)) {
+            return;
+        }
+        if (!empty($errorMessage)) {
+            $this->batchLogFile->updateLogFileField('errors', $errorMessage);
+        }
+        if ($this->batchFinalized) {
+            $this->batchLogFile->saveLogFileFields();
+            return;
+        }
+        $this->batchFinalized = true;
+        $this->batchLogFile->updateLogFileField('is_batch_log', true);
+        $this->batchLogFile->updateLogFileField('files_count', count($this->generatedFiles));
+        $this->updateLogSummaryInfo($this->batchLogFile);
+        // the batch generation window is the first file's start (copied at creation)
+        // to the last file's end; on an abort the failing file never closed, so
+        // fall back to the abort time
+        $this->batchLogFile->updateLogFileField('process_time', $this->logFile->getLogFileFieldValue('process_time', new Mongodloid_Date()));
+        $this->batchLogFile->saveLogFileFields();
     }
 
 	protected function setFileMandatoryFields() {
@@ -274,8 +477,28 @@ abstract class Billrun_Generator_PaymentGateway_Custom {
             }
         }
         }
-        $this->fileName = Billrun_Util::translateTemplateValue($this->fileNameStructure, $translations, null, true);
+        $fileName = Billrun_Util::translateTemplateValue($this->fileNameStructure, $translations, null, true);
+        $this->assertFileNameNotGenerated($fileName);
+        $this->fileName = $fileName;
         return $this->fileName;
+    }
+
+    /**
+     * Every file of a batch gets its next, distinct name from the filename
+     * template (e.g. through an autoinc filename parameter). A template that
+     * reproduces an already generated name would silently append into the
+     * existing file, so the run stops instead - the untreated records were not
+     * paid yet and stay for the next run.
+     */
+    protected function assertFileNameNotGenerated($fileName) {
+        if (!in_array($fileName, array_column($this->generatedFiles, 'file_name'))) {
+            return;
+        }
+        $message = "The filename definition of file type " . $this->configByType['file_type'] . " produced '" . $fileName . "' again for the next file of the batch. Add an autoinc filename parameter so every file gets the next name.";
+        Billrun_Factory::log($message, Zend_Log::ERR);
+        $this->logFile->updateLogFileField('errors', $message);
+        $this->logFile->saveLogFileFields();
+        throw new Exception($message);
     }
 
     protected function prepareLineForGenerate($lineValue, $addedData, $attributes) {
@@ -294,19 +517,36 @@ abstract class Billrun_Generator_PaymentGateway_Custom {
     }
 
     public function shouldFileBeMoved() {
-        $localPath = $this->localDir . '/' . $this->getFilename();
-        if (file_exists($localPath) && !empty(file_get_contents($localPath))) {
-            return true;
+        $shouldMove = false;
+        foreach ($this->getGeneratedFilesForMove() as $generatedFile) {
+            $localPath = $this->localDir . '/' . $generatedFile['file_name'];
+            if (file_exists($localPath) && !empty(file_get_contents($localPath))) {
+                $shouldMove = true;
+                continue;
+            }
+            if (file_exists($localPath)) {
+                Billrun_Factory::log("Removing empty generated file", Zend_Log::DEBUG);
+                $this->removeEmptyFile($localPath);
+            }
         }
-        if (file_exists($localPath)) {
-            Billrun_Factory::log("Removing empty generated file", Zend_Log::DEBUG);
-            $this->removeEmptyFile();
-        }
-        return false;
+        return $shouldMove;
     }
 
-    protected function removeEmptyFile() {
-        $localPath = $this->localDir . '/' . $this->getFilename();
+    /**
+     * The files generated by this run, for the move/empty-check loops. Falls back
+     * to the current file name, in case generate() was never reached.
+     */
+    protected function getGeneratedFilesForMove() {
+        if (!empty($this->generatedFiles)) {
+            return $this->generatedFiles;
+        }
+        return array(array('file_name' => $this->getFilename(), 'log_file' => $this->logFile));
+    }
+
+    protected function removeEmptyFile($localPath = null) {
+        if (is_null($localPath)) {
+            $localPath = $this->localDir . '/' . $this->getFilename();
+        }
         $ret = unlink($localPath);
         if ($ret) {
             Billrun_Factory::log()->log('Empty file ' . $localPath . ' was removed successfully', Zend_Log::INFO);
@@ -318,7 +558,6 @@ abstract class Billrun_Generator_PaymentGateway_Custom {
     public function move() {
         $exportDetails = $this->configByType['export'];
         $connection = Billrun_Factory::paymentGatewayConnection($exportDetails);
-        $fileName = $this->getFilename();
 
         $exportLockId = [
             'action'     => 'send_file',
@@ -332,23 +571,65 @@ abstract class Billrun_Generator_PaymentGateway_Custom {
             return;
         }
         try {
-        $filePath = rtrim($exportDetails['export_directory'], DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR . $fileName;
-        $this->logFile->updateLogFileField('path', $filePath);
-        $this->logFile->updateLogFileField('start_upload_time', new Mongodloid_Date());
-        $this->logFile->saveLogFileFields();
-		$res = $connection->export($fileName);
-		if (!$res) {
-			Billrun_Factory::log()->log('Failed moving file ' . $fileName, Zend_Log::ALERT);
-		} else {
-            $this->logFile->updateLogFileField('end_upload_time', new Mongodloid_Date());
-            $this->logFile->saveLogFileFields();
+        foreach ($this->getGeneratedFilesForMove() as $generatedFile) {
+            $fileName = $generatedFile['file_name'];
+            $logFile = $generatedFile['log_file'];
+            $localPath = $this->localDir . '/' . $fileName;
+            if (!file_exists($localPath) || empty(file_get_contents($localPath))) {
+                continue;
+            }
+            $filePath = rtrim($exportDetails['export_directory'], DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR . $fileName;
+            $logFile->updateLogFileField('path', $filePath);
+            $logFile->updateLogFileField('start_upload_time', new Mongodloid_Date());
+            $logFile->saveLogFileFields();
+            $res = $connection->export($fileName);
+            if (!$res) {
+                $message = 'Failed moving file ' . $fileName;
+                Billrun_Factory::log()->log($message, Zend_Log::ALERT);
+                $logFile->updateLogFileField('errors', $message);
+                $logFile->saveLogFileFields();
+                if (!empty($this->batchLogFile)) {
+                    $this->batchLogFile->updateLogFileField('errors', $message);
+                }
+            } else {
+                $logFile->updateLogFileField('end_upload_time', new Mongodloid_Date());
+                $logFile->saveLogFileFields();
+            }
         }
         } finally {
+            $this->updateBatchUploadWindow();
             if ($lockAcquiredByThisProcess && !$this->flexibleRelease($exportLockId)) {
                 Billrun_Factory::log("Problem in releasing operation lock for gateway: " . $this->gatewayName, Zend_Log::ALERT);
             }
         }
 	}
+
+    /**
+     * Mirror the run's upload window onto the batch/parent log: its
+     * start_upload_time is the first member's and its end_upload_time is the last
+     * member's (the batch log itself is never exported). The save also persists
+     * any upload errors collected on it during the move loop.
+     */
+    protected function updateBatchUploadWindow() {
+        if (empty($this->batchLogFile)) {
+            return;
+        }
+        foreach ($this->generatedFiles as $generatedFile) {
+            $startUploadTime = $generatedFile['log_file']->getLogFileFieldValue('start_upload_time');
+            if (!is_null($startUploadTime)) {
+                $this->batchLogFile->updateLogFileField('start_upload_time', $startUploadTime);
+                break;
+            }
+        }
+        foreach (array_reverse($this->generatedFiles) as $generatedFile) {
+            $endUploadTime = $generatedFile['log_file']->getLogFileFieldValue('end_upload_time');
+            if (!is_null($endUploadTime)) {
+                $this->batchLogFile->updateLogFileField('end_upload_time', $endUploadTime);
+                break;
+            }
+        }
+        $this->batchLogFile->saveLogFileFields();
+    }
 
     protected function getTranslationValue($paramObj) {
         if (!isset($paramObj['type']) || !isset($paramObj['value'])) {
@@ -426,11 +707,22 @@ abstract class Billrun_Generator_PaymentGateway_Custom {
 	 * Function to create the cpg log file
 	 */
 	protected function createLogFile() {
+		$this->logFile = $this->createCpgLogFile();
+	}
+
+	/**
+	 * Create a custom payment files log record - the single creation path shared
+	 * by the per-file logs and the batch/parent log.
+	 *
+	 * @return Billrun_LogFile_CustomPaymentGateway
+	 */
+	protected function createCpgLogFile() {
         $logOptions = $this->chargeOptions;
 		$logOptions['source'] = "custom_payment_files";
 		Billrun_Factory::log("Creating log file object", Zend_Log::DEBUG);
-        $this->logFile = new Billrun_LogFile_CustomPaymentGateway($logOptions);
-		$this->logFile->save();
+        $logFile = new Billrun_LogFile_CustomPaymentGateway($logOptions);
+		$logFile->save();
+		return $logFile;
 	}
 	
 	/**

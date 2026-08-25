@@ -2317,6 +2317,12 @@ runOnce(lastConfig, 'BRCD-5287', function () {
     db.bills.createIndex({ 'log_stamp': 1 }, { unique: false, sparse: true, background: true });
 });
 
+// BRCD-5456 - batch_id indexes: bills and log records created by the same CPF generation command share a batch_id.
+runOnce(lastConfig, 'BRCD-5456', function () {
+    db.bills.createIndex({ 'batch_id': 1 }, { unique: false, sparse: true, background: true });
+    db.log.createIndex({ 'batch_id': 1 }, { unique: false, sparse: true, background: true });
+});
+
 db.config.insertOne(lastConfig);
 
 db.lines.createIndex({ 'aid': 1, 'billrun': 1, 'urt': 1 }, { unique: false, sparse: false, background: true });

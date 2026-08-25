@@ -116,6 +116,9 @@ class Billrun_PaymentManager {
 		if (!empty($params['file_based_charge']) && isset($params['log_stamp'])) {
 			$paymentData['log_stamp'] = $params['log_stamp'];
 		}
+		if (!empty($params['file_based_charge']) && isset($params['batch_id'])) {
+			$paymentData['batch_id'] = $params['batch_id'];
+		}
 		if (!empty($params['file_based_charge']) && isset($params['process_time'])) {
 			$paymentData['process_time'] = $params['process_time'];
 		}

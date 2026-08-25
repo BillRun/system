@@ -20,7 +20,21 @@ class Billrun_Generator_PaymentGateway_Custom_Reversals extends Billrun_Generato
 	protected static $type = 'reversals';
 	protected $filterParams = array('log_stamp', 'original_txid');
 
+	/**
+	 * Multi-file (batch) continuation state: the reversible bills that were already
+	 * pulled but not treated when the current file hit max_records.
+	 */
+	protected $pendingReversals = null;
+
 	public function load() {
+		$continuation = is_array($this->pendingReversals);
+		$this->hasMoreRecords = false;
+		if ($continuation) {
+			$this->logFile->setStartProcessTime();
+			$matched = $this->pendingReversals;
+			$this->pendingReversals = null;
+			Billrun_Factory::log()->log('Batch continuation: processing ' . count($matched) . ' remaining reversals for file type ' . $this->configByType['file_type'], Zend_Log::INFO);
+		} else {
 		if (!$this->validateExtraParams()) {
 			$message = "Parameters not validated for file type " . $this->configByType['file_type'] . '. No file was generated.';
 			$this->logFile->updateLogFileField('errors', $message);
@@ -43,6 +57,11 @@ class Billrun_Generator_PaymentGateway_Custom_Reversals extends Billrun_Generato
 		Billrun_Factory::log()->log('Parameters are valid for reversals file type ' . $this->configByType['file_type'] . '. Starting to pull bills..', Zend_Log::INFO);
 
 		$matched = $this->loadReversibleBills($logStamp, $originalTxids);
+		}
+		$this->fileEntitiesLoaded += count($matched);
+		// the log record gets the summed entities_loaded/entities_treated fields
+		// once, at file close (updateLogGenerationSummary)
+		Billrun_Factory::log()->log('generator entities loaded: ' . count($matched), Zend_Log::INFO);
 
 		Billrun_Factory::dispatcher()->trigger('afterGeneratorLoadData', array('generator' => $this));
 		$this->data = array();
@@ -63,8 +82,12 @@ class Billrun_Generator_PaymentGateway_Custom_Reversals extends Billrun_Generato
 		Billrun_Factory::log()->log("Processing the pulled bills..", Zend_Log::INFO);
 		$this->setFileMandatoryFields();
 
-		foreach ($matched as $raw) {
+		foreach ($matched as $matchedIndex => $raw) {
 			if (!is_null($maxRecords) && count($this->data) == $maxRecords) {
+				Billrun_Factory::log()->log("Reached max records limit of " . $maxRecords . " for reversals file type " . $this->configByType['file_type'] . ". The remaining reversals continue in the next file of the batch", Zend_Log::INFO);
+				// keep the untreated reversals for the next file of the batch ($matched
+				// is always sequentially keyed - built by appends or a prior slice)
+				$this->pendingReversals = array_slice($matched, $matchedIndex);
 				break;
 			}
 			if (!isset($accountsInArray[$raw['aid']])) {
@@ -141,12 +164,17 @@ class Billrun_Generator_PaymentGateway_Custom_Reversals extends Billrun_Generato
 				continue;
 			}
 
-			$cancellation->setExtraFields(array(
+			$cancellationExtraFields = array(
 				'log_stamp' => $this->generatedLogFileStamp,
 				'process_time' => new Mongodloid_Date($this->now),
 				'file' => $this->getFilename(),
 				'waiting_for_confirmation' => true,
-			));
+			);
+			if (!empty($this->batchLogFile)) {
+				// bills of a split run carry the shared batch_id (file #1's bills get it retroactively when the run splits)
+				$cancellationExtraFields['batch_id'] = $this->batchId;
+			}
+			$cancellation->setExtraFields($cancellationExtraFields);
 
 			$lineParams = $cancellation->getRawData();
 			if (isset($paymentParams['card_token'])) {
@@ -197,12 +225,11 @@ class Billrun_Generator_PaymentGateway_Custom_Reversals extends Billrun_Generato
 		}
 
 		$numberOfRecordsToTreat = count($this->data);
-		$message = 'generator entities treated: ' . $numberOfRecordsToTreat;
 		$this->file_transactions_counter = $numberOfRecordsToTreat;
-		Billrun_Factory::log()->log($message, Zend_Log::INFO);
-		$this->logFile->updateLogFileField('info', $message);
+		Billrun_Factory::log()->log('generator entities treated: ' . $numberOfRecordsToTreat, Zend_Log::INFO);
 		$this->headers = !empty($header = $this->getHeaderLine()) ? array($header) : array();
 		$this->trailers = !empty($trailer = $this->getTrailerLine()) ? array($trailer) : array();
+		$this->hasMoreRecords = !empty($this->pendingReversals);
 	}
 
 	/**

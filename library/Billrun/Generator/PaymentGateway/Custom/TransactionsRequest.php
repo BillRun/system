@@ -40,6 +40,14 @@ class Billrun_Generator_PaymentGateway_Custom_TransactionsRequest extends Billru
 	protected $locked_aid_bills_to_recharge = [];
 	protected $locked_aids_to_recharge = [];
 	protected $defaultLocalDir;
+	protected $parametersString = '';
+	/**
+	 * Multi-file (batch) continuation state: the keyset cursor of the bills
+	 * aggregate, and the entities that were already pulled but not treated when
+	 * the current file hit max_records - they open the next file of the batch.
+	 */
+	protected $afterGroupCursor = null;
+	protected $pendingCustomers = [];
 	const GENERATOR_MAX_RECORDS_PER_BATCH = 50000;
 
 
@@ -80,11 +88,21 @@ class Billrun_Generator_PaymentGateway_Custom_TransactionsRequest extends Billru
 		}
 		$parametersString = trim($parametersString, ",");
 		$this->options = $options;
+		$this->parametersString = $parametersString;
+		$this->initFileGenerationContext();
+	}
+
+	/**
+	 * Build the per-file generation context: log record, its fields and the file
+	 * generator. Called on construction and on every batch file rollover.
+	 *
+	 * @param bool $isBatchMember true when the file is part of a multi-file batch
+	 */
+	protected function initFileGenerationContext($isBatchMember = false) {
                 $className = $this->getGeneratorClassName();
                 $generatorOptions = $this->buildGeneratorOptions();
 		$this->createLogFile();
-		$extraFields = $this->getCustomPaymentGatewayFields();
-		$this->logFile->updateLogFileField(null, null, $extraFields);
+		$this->updateLogCommonFields($this->logFile);
 		try {
                 $this->fileGenerator = new $className($generatorOptions);
 		} catch (Exception $ex) {
@@ -93,17 +111,31 @@ class Billrun_Generator_PaymentGateway_Custom_TransactionsRequest extends Billru
                     throw new Exception($ex->getMessage());
                 }
                 $this->initLogFile();
-				if (!empty($options['created_by'])) {
-					$this->logFile->updateLogFileField('created_by', $options['created_by']);
-				}
-		$this->logFile->updateLogFileField('file_status', Billrun_Util::getFieldVal($options['file_status'], Billrun_Util::getFieldVal($this->configByType['file_status'], static::INITIAL_FILE_STATE)));
-                $this->logFile->updateLogFileField('payment_gateway', $options['payment_gateway']);
-                $this->logFile->updateLogFileField('type', 'custom_payment_gateway');
-                $this->logFile->updateLogFileField('payments_file_type', $options['type']);
+		// the file-only fields: workflow status, backup locations and the batch link
+		$this->logFile->updateLogFileField('file_status', Billrun_Util::getFieldVal($this->options['file_status'], Billrun_Util::getFieldVal($this->configByType['file_status'], static::INITIAL_FILE_STATE)));
 		$this->logFile->updateLogFileField('backed_to', $this->backedTo);
-                $this->logFile->updateLogFileField('parameters_string', $parametersString);
+		if ($isBatchMember) {
+			$this->logFile->updateLogFileField('batch_id', $this->batchId);
+		}
+	}
+
+	/**
+	 * The display/query fields every custom payment files log record carries -
+	 * the per-file logs and the batch/parent log get them through the same call.
+	 *
+	 * @param Billrun_LogFile_CustomPaymentGateway $logFile the log record to update
+	 */
+	protected function updateLogCommonFields($logFile) {
+		$logFile->updateLogFileField(null, null, $this->getCustomPaymentGatewayFields());
+		if (!empty($this->options['created_by'])) {
+			$logFile->updateLogFileField('created_by', $this->options['created_by']);
+		}
+		$logFile->updateLogFileField('payment_gateway', $this->options['payment_gateway']);
+		$logFile->updateLogFileField('type', 'custom_payment_gateway');
+		$logFile->updateLogFileField('payments_file_type', $this->options['type']);
+		$logFile->updateLogFileField('parameters_string', $this->parametersString);
 		$this->affects_bills = Billrun_Util::getIn($this->configByType, 'affects_bills', true);
-		$this->logFile->updateLogFileField('affects_bills', $this->affects_bills);
+		$logFile->updateLogFileField('affects_bills', $this->affects_bills);
 	}
 
 	protected function buildGeneratorOptions() {
@@ -131,6 +163,7 @@ class Billrun_Generator_PaymentGateway_Custom_TransactionsRequest extends Billru
 			return;
 		}
 		$this->logFile->setStartProcessTime();
+		$this->hasMoreRecords = false;
 		Billrun_Factory::log()->log('Parameters are valid for file type ' . $this->configByType['file_type'] . '. Starting to pull entities..', Zend_Log::INFO);
 		$filtersQuery = Billrun_Bill_Payment::buildFilterQuery($this->chargeOptions);
 		$payMode = isset($this->chargeOptions['pay_mode']) ? $this->chargeOptions['pay_mode'] : 'one_payment';
@@ -138,26 +171,54 @@ class Billrun_Generator_PaymentGateway_Custom_TransactionsRequest extends Billru
 		$maxRecords = !empty($this->configByType['generator']['max_records']) ? $this->configByType['generator']['max_records'] : INF;
 		$maxRecordsPerTransaction = !empty($this->configByType['generator']['max_records_per_batch']) ? $this->configByType['generator']['max_records_per_batch'] : self::GENERATOR_MAX_RECORDS_PER_BATCH;
 		$maxRecordsPerTransaction = min($maxRecords, $maxRecordsPerTransaction);
-		$loadedEntities = 0;
-		$afterGroupCursor = null;
+		// counter scopes: $chunkLoadedEntities counts ONE chunk (a single DB pull, or
+		// the pending set carried over from the previous file of the batch);
+		// $this->fileEntitiesLoaded sums the chunks of the CURRENT file (reset on
+		// every file rollover); $numberOfRecordsToTreat counts the CURRENT file's
+		// data lines; the totals across ALL the files of the batch are accumulated
+		// onto the batch/parent log record (see updateLogGenerationSummary)
+		$chunkLoadedEntities = 0;
+		$mayHaveMoreEntitiesInDb = false;
+		$maxRecordsReached = false;
 		$this->data = array();
+		// the per-file links every payment of this file is created with; bills of a
+		// split run also carry the shared batch_id (file #1's bills get it
+		// retroactively when the run splits)
+		$options = array('collect' => false, 'file_based_charge' => true, 'log_stamp' => $this->generatedLogFileStamp, 'process_time' => new Mongodloid_Date($this->now), 'file' => $this->getFilename());
+		if (!empty($this->batchLogFile)) {
+			$options['batch_id'] = $this->batchId;
+		}
 		do{
 			$customersAidsPerTransaction = [];
-			$this->customers = iterator_to_array(Billrun_Bill::getBillsAggregateValues($filtersQuery, $payMode, $maxRecordsPerTransaction, $afterGroupCursor));
-			$loadedEntities = count($this->customers);
-			$message = 'generator entities loaded: ' . $loadedEntities;
-			Billrun_Factory::log()->log($message, Zend_Log::INFO);
-			$this->logFile->updateLogFileField('info', $message);
-			if($loadedEntities == 0 ){
+			$consumedPendingCustomers = false;
+			if (!empty($this->pendingCustomers)) {
+				// entities left over from the previous file of the batch (max_records
+				// reached) - they came from an already-advanced pull, so the cursor
+				// must not be recomputed from them
+				$this->customers = $this->pendingCustomers;
+				$this->pendingCustomers = [];
+				$consumedPendingCustomers = true;
+			} else {
+				$this->customers = $this->pullNextCustomersChunk($filtersQuery, $payMode, $maxRecordsPerTransaction);
+			}
+			$chunkLoadedEntities = count($this->customers);
+			// only a short DB pull proves the DB is exhausted: a full pull may leave
+			// more entities behind it, and a chunk consumed from memory (pending)
+			// proves nothing about the DB either way
+			$mayHaveMoreEntitiesInDb = $consumedPendingCustomers || ($chunkLoadedEntities == $maxRecordsPerTransaction);
+			$this->fileEntitiesLoaded += $chunkLoadedEntities;
+			// the log record gets the summed entities_loaded/entities_treated fields
+			// once, at file close (updateLogGenerationSummary); per chunk it is only
+			// console-logged
+			Billrun_Factory::log()->log('generator entities loaded: ' . $chunkLoadedEntities, Zend_Log::INFO);
+			if($chunkLoadedEntities == 0 ){
 				break;
 			}
 			Billrun_Factory::dispatcher()->trigger('afterGeneratorLoadData', array('generator' => $this));
 			$customersAids = array_unique(array_map(function($ele) {
 				return $ele['aid'];
 			}, $this->customers));
-			$lastBllAggregateValue = end($this->customers);
-			$afterGroupCursor = $this->getAlreadyLoadedQuery($payMode, $lastBllAggregateValue);
-			Billrun_Factory::log()->log("Pulling $loadedEntities accounts", Zend_Log::INFO);
+			Billrun_Factory::log()->log("Pulling $chunkLoadedEntities accounts", Zend_Log::INFO);
 			$accountsInArray = [];
 			$account = Billrun_Factory::account();
 			$accounts = $account->loadAccountsByAidsWithBatches($customersAids);
@@ -169,17 +230,26 @@ class Billrun_Generator_PaymentGateway_Custom_TransactionsRequest extends Billru
 		    Billrun_Factory::dispatcher()->trigger('beforeGeneratingCustomPaymentGatewayFile', array(static::$type, $this->configByType['file_type'], $this->options, &$this->customers, $accountsInArray));
 			Billrun_Factory::log()->log("Processing the pulled entities..", Zend_Log::DEBUG);
 			$this->setFileMandatoryFields();
-			$current_loop_bills = $this->customers;
+			// normalize to sequential keys: the cursor's iterator_to_array keys the
+			// entities by _id, and $billIndex must be positional for the array_slice
+			// below (the untreated tail of the pull) to be correct
+			$current_loop_bills = array_values($this->customers);
 			$loop_counter = 0;
 			do {
 				$loop_counter++;
 				$this->locked_aid_bills_to_recharge = [];
 				$this->locked_aids_to_recharge = [];
 				Billrun_Factory::log()->log("Starting transactions request file charging loop number " . $loop_counter . " with " . count($current_loop_bills) . " bills", Zend_Log::DEBUG);
-				foreach ($current_loop_bills as $customer) {
+				foreach ($current_loop_bills as $billIndex => $customer) {
 					$this->aid_to_lock = null;
 					if (!is_null($maxRecords) && count($this->data) == $maxRecords) {
-						Billrun_Factory::log()->log("Reached max records limit of " . $maxRecords . " for file type " . $this->configByType['file_type'] . ". Stopping the charging loop", Zend_Log::INFO);						
+						Billrun_Factory::log()->log("Reached max records limit of " . $maxRecords . " for file type " . $this->configByType['file_type'] . ". Stopping the charging loop", Zend_Log::INFO);
+						$maxRecordsReached = true;
+						// keep the untreated entities (and the locked ones) for the next file of the batch
+						$this->pendingCustomers = array_merge(
+							array_slice($current_loop_bills, $billIndex),
+							$this->locked_aid_bills_to_recharge
+						);
 						break;
 					}
 					$paymentParams = array();
@@ -202,7 +272,6 @@ class Billrun_Generator_PaymentGateway_Custom_TransactionsRequest extends Billru
 					if (!$this->isAccountUpholdConditions($account->getRawData(), $accountConditions)) {
 						continue;
 					}
-					$options = array('collect' => false, 'file_based_charge' => true, 'log_stamp' => $this->generatedLogFileStamp, 'process_time' => new Mongodloid_Date($this->now), 'file' => $this->getFilename());
 					if (!Billrun_Util::isEqual($customer['left_to_pay'], 0, Billrun_Bill::precision) && !Billrun_Util::isEqual($customer['left'], 0, Billrun_Bill::precision)) {
 						$message = "Wrong payment! left and left_to_pay fields are both set, Account id: " . $customer['aid'];
 						Billrun_Factory::log($message, Zend_Log::ALERT);
@@ -280,6 +349,9 @@ class Billrun_Generator_PaymentGateway_Custom_TransactionsRequest extends Billru
 						$numberOfRecordsToTreat++;
 					}
 				}
+				if ($maxRecordsReached) {
+					break;
+				}
 				Billrun_Factory::log()->log("Finishing transactions request file charging loop number " . $loop_counter . " with " . (count($current_loop_bills) - count($this->locked_aid_bills_to_recharge)) . " charged bills. Checking if need to start a new one", Zend_Log::DEBUG);
 				$current_loop_bills = $this->locked_aid_bills_to_recharge;
 				if (count($current_loop_bills) > 0) {
@@ -289,17 +361,37 @@ class Billrun_Generator_PaymentGateway_Custom_TransactionsRequest extends Billru
 			if ($loop_counter == 3) {
 				Billrun_Factory::log()->log("Stopped waiting for the skipped accounts to be released after " . $loop_counter . " charging attempts. Failed to load data to the request file, of aids " . implode(",", array_unique(array_keys($this->locked_aids_to_recharge))), Zend_Log::ALERT);
 			}
-		} while ($numberOfRecordsToTreat < $maxRecords && $loadedEntities == $maxRecordsPerTransaction);
+		} while (!$maxRecordsReached && $numberOfRecordsToTreat < $maxRecords && $mayHaveMoreEntitiesInDb);
 		if ($numberOfRecordsToTreat == $maxRecords) {
 			Billrun_Factory::log()->log("Transactions request number of records to treat in file got to the limit of max records: $maxRecords" , Zend_Log::DEBUG);
 		}
+		if (empty($this->pendingCustomers) && $numberOfRecordsToTreat >= $maxRecords && $mayHaveMoreEntitiesInDb) {
+			// the file filled up exactly at a chunk boundary - eagerly pull the next
+			// chunk so the batch knows whether another file is needed (the pull is
+			// not wasted: the next file's load consumes it as pending entities)
+			$this->pendingCustomers = $this->pullNextCustomersChunk($filtersQuery, $payMode, $maxRecordsPerTransaction);
+		}
+		$this->hasMoreRecords = !empty($this->pendingCustomers);
 		$numberOfRecordsToTreat = count($this->data);
-		$message = 'generator entities treated: ' . $numberOfRecordsToTreat;
 		$this->file_transactions_counter = $numberOfRecordsToTreat;
-		Billrun_Factory::log()->log($message, Zend_Log::INFO);
-		$this->logFile->updateLogFileField('info', $message);
+		Billrun_Factory::log()->log('generator entities treated: ' . $numberOfRecordsToTreat, Zend_Log::INFO);
 		$this->headers = !empty($header = $this->getHeaderLine()) ? [$header] : [];
 		$this->trailers = !empty($trailer = $this->getTrailerLine()) ? [$trailer] : [];
+	}
+
+	/**
+	 * Pull the next entities chunk from the DB and advance the keyset cursor past
+	 * it - the single place a pull happens, so every chunk is pulled exactly once
+	 * and the cursor can never rewind.
+	 *
+	 * @return array the pulled entities
+	 */
+	protected function pullNextCustomersChunk($filtersQuery, $payMode, $maxRecordsPerTransaction) {
+		$customers = iterator_to_array(Billrun_Bill::getBillsAggregateValues($filtersQuery, $payMode, $maxRecordsPerTransaction, $this->afterGroupCursor));
+		if (!empty($customers)) {
+			$this->afterGroupCursor = $this->getAlreadyLoadedQuery($payMode, end($customers));
+		}
+		return $customers;
 	}
 
 	/**

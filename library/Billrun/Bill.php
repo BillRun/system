@@ -1028,6 +1028,9 @@ abstract class Billrun_Bill {
 				if (!empty($options['file_based_charge']) && isset($options['log_stamp'])) {
 					$rawPayment['log_stamp'] = $options['log_stamp'];
 				}
+				if (!empty($options['file_based_charge']) && isset($options['batch_id'])) {
+					$rawPayment['batch_id'] = $options['batch_id'];
+				}
 				if (!empty($options['file_based_charge']) && isset($options['process_time'])) {
 					$rawPayment['process_time'] = $options['process_time'];
 				}
