@@ -1738,6 +1738,12 @@ abstract class Billrun_Bill {
 					$unique = array_unique($v, SORT_REGULAR);
 					return count($unique) === 1 ? reset($unique) : array_values($unique);
 				}, $merged);
+				// dedupe flat lists too (e.g. cpg_name): the same value written twice
+				// per payment (at payment creation and again with the data line save)
+				// must not stack, while genuinely different values still accumulate
+				if ($merged === array_values($merged)) {
+					$merged = array_values(array_unique($merged, SORT_REGULAR));
+				}
 				Billrun_Util::setIn($paymentData, $path, $merged);
 			}
 		}
