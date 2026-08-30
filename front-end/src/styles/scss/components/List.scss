@@ -33,4 +33,17 @@
   .List .table td.edit-tb {
     width: 30px;
   }
+  /* nested sub rows (e.g. the files of an expanded batch): tinted background so
+     they read as children of the row above, distinct from the main list rows.
+     The color sits on the cells - it must win over the tr-level striping/hover
+     backgrounds of table-striped/table-hover */
+  .table > tbody > tr.sub-row > td {
+    background-color: #eef4fa;
+  }
+  .table.table-hover > tbody > tr.sub-row:hover > td {
+    background-color: #e2edf7;
+  }
+  .table > tbody > tr.sub-row > td:first-child {
+    border-left: 3px solid #7aa7d4;
+  }
 }
