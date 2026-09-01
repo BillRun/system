@@ -477,7 +477,7 @@ abstract class Billrun_Generator_PaymentGateway_Custom {
             }
         }
         }
-        $this->fileName = $Billrun_Util::translateTemplateValue($this->fileNameStructure, $translations, null, true);;
+        $this->fileName = Billrun_Util::translateTemplateValue($this->fileNameStructure, $translations, null, true);
         return $this->fileName;
     }
 
