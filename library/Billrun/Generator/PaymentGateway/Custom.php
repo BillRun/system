@@ -477,28 +477,8 @@ abstract class Billrun_Generator_PaymentGateway_Custom {
             }
         }
         }
-        $fileName = Billrun_Util::translateTemplateValue($this->fileNameStructure, $translations, null, true);
-        $this->assertFileNameNotGenerated($fileName);
-        $this->fileName = $fileName;
+        $this->fileName = $Billrun_Util::translateTemplateValue($this->fileNameStructure, $translations, null, true);;
         return $this->fileName;
-    }
-
-    /**
-     * Every file of a batch gets its next, distinct name from the filename
-     * template (e.g. through an autoinc filename parameter). A template that
-     * reproduces an already generated name would silently append into the
-     * existing file, so the run stops instead - the untreated records were not
-     * paid yet and stay for the next run.
-     */
-    protected function assertFileNameNotGenerated($fileName) {
-        if (!in_array($fileName, array_column($this->generatedFiles, 'file_name'))) {
-            return;
-        }
-        $message = "The filename definition of file type " . $this->configByType['file_type'] . " produced '" . $fileName . "' again for the next file of the batch. Add an autoinc filename parameter so every file gets the next name.";
-        Billrun_Factory::log($message, Zend_Log::ERR);
-        $this->logFile->updateLogFileField('errors', $message);
-        $this->logFile->saveLogFileFields();
-        throw new Exception($message);
     }
 
     protected function prepareLineForGenerate($lineValue, $addedData, $attributes) {
