@@ -712,7 +712,7 @@ class Billrun_Calculator_Row_Customerpricing extends Billrun_Calculator_Row {
 				if ($value === FALSE || $value <= 0) {
 					continue;
 				}
-				if ($balanceType != $keyRequired) {
+				if ($balanceType != $keyRequired) { // convert the required value to the group unit (usagev <=> cost)
 					if ($keyRequired == 'cost') {
 						$comparedValue = Billrun_Rates_Util::getTotalCharge($rate, $usageType, $value, $this->row['plan'], $services);
 					} else {
@@ -722,10 +722,20 @@ class Billrun_Calculator_Row_Customerpricing extends Billrun_Calculator_Row {
 					$comparedValue = $value;
 				}
 				if ($valueRequired <= $comparedValue) {
+					if ($balanceType != $keyRequired) { // convert the required value to the group unit (usagev <=> cost)
+						if ($balanceType == 'cost') {
+							$usedValue = Billrun_Rates_Util::getTotalCharge($rate, $usageType, $valueRequired, $this->row['plan'], $services, $this->getCallOffset(), $this->row['urt']->sec);
+						} else {
+							$usedValue = Billrun_Rates_Util::getVolumeByRate($rate, $usageType, $valueRequired, $this->row['plan'], $services, $this->getCallOffset(), 0, 0, $this->row['urt']->sec, $this->row['usagev']);
+						}
+						$usedValue = min($usedValue, $value);
+					} else {
+						$usedValue = $valueRequired;
+					}
 					$arategroups[(string) $balance->getId()][] = array(
 						'name' => $serviceGroup,
-						$balanceType => $valueRequired,
-						'left' => $value - $valueRequired,
+						$balanceType => $usedValue,
+						'left' => $value - $usedValue,
 						'total' => $service->getGroupVolume($balanceType == 'cost' ? 'cost' : $usageType, $this->row['aid'], $serviceGroup, null, $serviceQuantity, $serviceMaximumQuantity),
 						'balance' => $balance,
 					);
