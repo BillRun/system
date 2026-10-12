@@ -207,7 +207,7 @@ class ResponsePaymentFiles extends Component {
         { key: uuid.v4(), field_name: "rejected", label: "Rejected Payment?", op: "", entity: entity},
         { key: uuid.v4(), field_name: "waiting_for_confirmation", label: "Waiting For Confirmation?", op: "", entity: entity},
         { key: uuid.v4(), field_name: "type", label: "Type", op: "", entity: entity},
-        { key: uuid.v4(), field_name: "generated_pg_file_log", label: "Payment Gateway File ID", op: "", entity: entity},
+        { key: uuid.v4(), field_name: "log_stamp", label: "Payment Gateway File ID", op: "", entity: entity},
         { key: uuid.v4(), field_name: "due", label: "Due Amount (Sum)", op: "", entity: entity},
       ],
       conditions: [

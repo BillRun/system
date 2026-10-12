@@ -2305,6 +2305,29 @@ runOnce(lastConfig, 'BRCD-5499', function () {
 	}
 });
 
+// BRCD-3491 - rename bills.generated_pg_file_log -> bills.log_stamp.
+runOnce(lastConfig, 'BRCD-3491', function () {
+    db.bills.updateMany(
+        { 
+            generated_pg_file_log: { $exists: true }, 
+        },
+        { 
+			/**
+			 * rename: 
+			 * It creates the new field name (log_stamp) with the value of the old field (generated_pg_file_log).
+			 * If the new field (log_stamp) already exists, it overwrites it completely.
+			 * It automatically deletes (unsets) the old field (generated_pg_file_log).
+			 */
+            $rename: { 'generated_pg_file_log': 'log_stamp' } 
+        }
+    );
+});
+
+// BRCD-5287 - bills index on log_stamp (Reversals CPF queries).
+runOnce(lastConfig, 'BRCD-5287', function () {
+    db.bills.createIndex({ 'log_stamp': 1 }, { unique: false, sparse: true, background: true });
+});
+
 db.config.insertOne(lastConfig);
 
 db.lines.createIndex({ 'aid': 1, 'billrun': 1, 'urt': 1 }, { unique: false, sparse: false, background: true });

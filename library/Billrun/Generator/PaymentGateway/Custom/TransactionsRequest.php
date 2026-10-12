@@ -19,6 +19,9 @@ class Billrun_Generator_PaymentGateway_Custom_TransactionsRequest extends Billru
 	
 	const INITIAL_FILE_STATE = "waiting_for_confirmation";
 	const ASSUME_APPROVED_FILE_STATE = "assume_approved";
+	const CANCELLATION_IN_PROGRESS_FILE_STATE = "cancellation_in_progress";
+	const CANCELLATION_FAILED_FILE_STATE = "cancellation_failed";
+	const CANCELLED_FILE_STATE = "cancelled";
 	use Billrun_Traits_ConditionsCheck;
 	
 	protected static $type = 'transactions_request';
@@ -33,8 +36,10 @@ class Billrun_Generator_PaymentGateway_Custom_TransactionsRequest extends Billru
 	protected $fileNameStructure;
 	protected $fileNameParams;
 	protected $affects_bills = true;
+	protected $backedTo = [];
 	protected $locked_aid_bills_to_recharge = [];
 	protected $locked_aids_to_recharge = [];
+	protected $defaultLocalDir;
 	const GENERATOR_MAX_RECORDS_PER_BATCH = 50000;
 
 
@@ -43,12 +48,21 @@ class Billrun_Generator_PaymentGateway_Custom_TransactionsRequest extends Billru
 		$this->fileNameParams = isset($this->configByType['filename_params']) ? $this->configByType['filename_params'] : '';
 		$this->fileNameStructure = isset($this->configByType['filename']) ? $this->configByType['filename'] : '';
 		$this->initChargeOptions($options);
-		if (isset($options['backup_path'])) {
-			$this->localDir = Billrun_Util::getBillRunSharedFolderPath($options['backup_path']);
-		} elseif (isset($this->configByType['export']['export_directory'])) {
-		$this->localDir = $this->configByType['export']['export_directory'];
+		$this->defaultLocalDir = Billrun_Util::getBillRunSharedFolderPath(Billrun_Factory::config()->getConfigValue($this->getType() . '.backup_path', './backups/' . $this->getType()));
+		// Default local dir cannot be overridden by the user — it is always backed up to
+		if (!empty($this->configByType['export']['export_directory'])) {
+			$this->localDir = $this->configByType['export']['export_directory'];
+			$this->backedTo[] = $this->defaultLocalDir;
 		} else {
-			$this->localDir = Billrun_Util::getBillRunSharedFolderPath(Billrun_Factory::config()->getConfigValue($this->getType() . '.backup_path', './backups/' . $this->getType()));
+			$this->localDir = $this->defaultLocalDir;
+		}
+		// User may supply an additional backup path on top of the default
+		$this->additionalBackupPath = !empty($options['backup_path'])
+			? Billrun_Util::getBillRunSharedFolderPath($options['backup_path'])
+			: null;
+		$this->backedTo[] = $this->localDir;
+		if (!empty($this->additionalBackupPath) && $this->additionalBackupPath !== $this->localDir) {
+			$this->backedTo[] = $this->additionalBackupPath;
 		}
 		if (isset($this->configByType['filtration'])) {
 			$this->generatorFilters = $this->configByType['filtration'];
@@ -86,13 +100,29 @@ class Billrun_Generator_PaymentGateway_Custom_TransactionsRequest extends Billru
                 $this->logFile->updateLogFileField('payment_gateway', $options['payment_gateway']);
                 $this->logFile->updateLogFileField('type', 'custom_payment_gateway');
                 $this->logFile->updateLogFileField('payments_file_type', $options['type']);
-		$this->logFile->updateLogFileField('backed_to', [$this->localDir]);
+		$this->logFile->updateLogFileField('backed_to', $this->backedTo);
                 $this->logFile->updateLogFileField('parameters_string', $parametersString);
 		$this->affects_bills = Billrun_Util::getIn($this->configByType, 'affects_bills', true);
 		$this->logFile->updateLogFileField('affects_bills', $this->affects_bills);
 	}
 
+	protected function buildGeneratorOptions() {
+		$options = parent::buildGeneratorOptions();
+		$options['backed_to'] = $this->backedTo;
+		return $options;
+	}
+
 	public function load() {
+		if (!is_dir($this->defaultLocalDir)) {
+			mkdir($this->defaultLocalDir, 0755, true);
+		}
+		if (!is_writable($this->defaultLocalDir)) {
+			$message = "Local Directory : " . $this->defaultLocalDir . " is not writable";
+			Billrun_Factory::log($message, Zend_Log::ALERT);
+			$this->logFile->updateLogFileField('errors', $message);
+			$this->logFile->saveLogFileFields();
+			throw new Exception($message);
+		}
 		if (!$this->validateExtraParams()) {
 			$message = "Parameters not validated for file type " . $this->configByType['file_type'] . '. No file was generated.';
 			$this->logFile->updateLogFileField('errors', $message);
@@ -172,7 +202,7 @@ class Billrun_Generator_PaymentGateway_Custom_TransactionsRequest extends Billru
 					if (!$this->isAccountUpholdConditions($account->getRawData(), $accountConditions)) {
 						continue;
 					}
-					$options = array('collect' => false, 'file_based_charge' => true, 'generated_pg_file_log' => $this->generatedLogFileStamp);
+					$options = array('collect' => false, 'file_based_charge' => true, 'log_stamp' => $this->generatedLogFileStamp, 'process_time' => new Mongodloid_Date($this->now), 'file' => $this->getFilename());
 					if (!Billrun_Util::isEqual($customer['left_to_pay'], 0, Billrun_Bill::precision) && !Billrun_Util::isEqual($customer['left'], 0, Billrun_Bill::precision)) {
 						$message = "Wrong payment! left and left_to_pay fields are both set, Account id: " . $customer['aid'];
 						Billrun_Factory::log($message, Zend_Log::ALERT);

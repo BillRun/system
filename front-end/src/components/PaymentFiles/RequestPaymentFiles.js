@@ -7,7 +7,7 @@ import moment from "moment";
 import uuid from 'uuid';
 import pluralize from "pluralize";
 import { titleCase } from "change-case";
-import { Form, Col, Button } from "react-bootstrap";
+import { Form, Col, Button, Modal } from "react-bootstrap";
 import { ControlLabel, FormGroup, Panel } from "@/common/BootstrapCompat";
 import { WithTooltip } from "@/components/Elements";
 import EntityList from "@/components/EntityList";
@@ -32,6 +32,7 @@ import {
   validateGeneratePaymentFile,
   setPaymentGateway,
   setFileType,
+  cancelTransactionsRequestFile,
 } from "@/actions/paymentFilesActions";
 import { gotEntity } from '@/actions/entityActions';
 import { setPageTitle } from '@/actions/guiStateActions/pageActions';
@@ -71,6 +72,8 @@ class RequestPaymentFiles extends Component {
   state = {
     refreshString: '',
     autoReloadCount: 0,
+    showCancelWarning: false,
+    cancelTarget: null,
   };
 
   componentDidMount() {
@@ -188,6 +191,7 @@ class RequestPaymentFiles extends Component {
     return [
       { type: "view", onClick: this.onShowDetails, helpText: "Details", onClickColumn: "stamp" },
       { type: "report", onClick: this.goToReport, helpText: this.getHelpTextForReport, show: this.isFinished, enable: this.getAffectsBills},
+      { type: "cancel", onClick: this.onClickCancelFile, helpText: "Cancel File", show: this.isCancellable, enable: this.isCancellable },
     ];
   }
 
@@ -211,11 +215,11 @@ class RequestPaymentFiles extends Component {
         { key: uuid.v4(), field_name: "rejected", label: "Rejected Payment?", op: "", entity: entity},
         { key: uuid.v4(), field_name: "waiting_for_confirmation", label: "Waiting For Confirmation?", op: "", entity: entity},
         { key: uuid.v4(), field_name: "type", label: "Type", op: "", entity: entity},
-        { key: uuid.v4(), field_name: "generated_pg_file_log", label: "Payment Gateway File ID", op: "", entity: entity},
+        { key: uuid.v4(), field_name: "log_stamp", label: "Payment Gateway File ID", op: "", entity: entity},
         { key: uuid.v4(), field_name: "due", label: "Due Amount (Sum)", op: "", entity: entity},
       ],
       conditions: [
-        { field: "generated_pg_file_log", op: "in", value: line.get('stamp', ''), type: "string", entity: entity },
+        { field: "log_stamp", op: "in", value: line.get('stamp', ''), type: "string", entity: entity },
         { field: "rejection", op: "ne", value: true, type: "boolean", entity: "bills" },
       ],
       sorts: [
@@ -259,6 +263,15 @@ class RequestPaymentFiles extends Component {
   isFailed = (item) => item.get("start_process_time", "") === "" && item.get("process_time", "") === "" && item.get("errors", "") !== "";
 
   parserStatus = (item) => {
+    if (this.isCancellationInProgress(item)) {
+      return <i className='fa fa-ban' style={{ color: 'orange' }} title="Cancellation in progress" />;
+    }
+    if (this.isCancellationFailed(item)) {
+      return <i className='fa fa-exclamation-triangle' style={{ color: 'orange' }} title="Cancellation failed - click cancel to retry" />;
+    }
+    if (this.isCancelled(item)) {
+      return <i className='fa fa-times-circle danger-red' title="Cancelled" />;
+    }
     if (this.isRunning(item)) {
       return <i className='fa fa-spinner fa-pulse' title={this.getLabel("status_running_files")} />;
     }
@@ -324,7 +337,8 @@ class RequestPaymentFiles extends Component {
     errors: 1,
     warnings: 1,
     info: 1,
-    affects_bills:1
+    affects_bills: 1,
+    cancellation_status: 1,
   });
 
   getDefaultSort = () => Map({ creation_time: -1 });
@@ -438,6 +452,35 @@ class RequestPaymentFiles extends Component {
     return data.get("affects_bills", true) ? "Report" : "This file does not generate any reportable bills entities. Please refer to the generated file for details.";
   }
 
+  isCancellationInProgress = (item) => item.get('cancellation_status', '') === 'cancellation_in_progress';
+
+  isCancellationFailed = (item) => item.get('cancellation_status', '') === 'cancellation_failed';
+
+  isCancelled = (item) => item.get('cancellation_status', '') === 'cancelled';
+
+  isCancellable = (item) =>
+    item.get('affects_bills', true) === true &&
+    item.get('process_time', '') !== '' &&
+    !this.isCancellationInProgress(item) &&
+    !this.isCancelled(item);
+
+  onClickCancelFile = (item) => {
+    this.setState({ showCancelWarning: true, cancelTarget: item });
+  };
+
+  onConfirmCancelFile = () => {
+    const { cancelTarget } = this.state;
+    const { paymentGateway } = this.props;
+    this.setState({ showCancelWarning: false, cancelTarget: null });
+    this.props.dispatch(
+      cancelTransactionsRequestFile(cancelTarget.get('stamp'), paymentGateway)
+    ).then(this.reloadData).catch(() => {});
+  };
+
+  onDismissCancelWarning = () => {
+    this.setState({ showCancelWarning: false, cancelTarget: null });
+  };
+
   onGenerateNewFileClickOK = (paymentFile) => {
     const { paymentGateway, fileType } = this.props;
     if (!this.props.dispatch(validateGeneratePaymentFile(paymentFile))) {
@@ -513,12 +556,25 @@ class RequestPaymentFiles extends Component {
 
   render() {
     const { paymentGateway, fileType, paymentGatewayOptions, fileTypeOptionsOptions } = this.props;
-    const { refreshString } = this.state;
+    const { refreshString, showCancelWarning } = this.state;
     const fileTypeOptions = fileTypeOptionsOptions.get(paymentGateway, []);
     const disabledFileType = paymentGateway === '';
     const showTable = paymentGateway !== '' && fileType !== '';
 
     return (
+      <div>
+      <Modal show={showCancelWarning} onHide={this.onDismissCancelWarning}>
+        <Modal.Header closeButton>
+          <Modal.Title>Cancel Transactions Request File</Modal.Title>
+        </Modal.Header>
+        <Modal.Body>
+          <p><strong>Warning:</strong> Only cancel a file which was not already accepted by the payment service provider.</p>
+        </Modal.Body>
+        <Modal.Footer>
+          <Button bsStyle="danger" onClick={this.onConfirmCancelFile}>Cancel File</Button>
+          <Button onClick={this.onDismissCancelWarning}>Dismiss</Button>
+        </Modal.Footer>
+      </Modal>
       <Panel header={this.renderPanelHeader()}>
         <Col lg={12}>
           <Form className="form-horizontal">
@@ -564,6 +620,7 @@ class RequestPaymentFiles extends Component {
           </Col>
         )}
       </Panel>
+      </div>
     );
   }
 }
