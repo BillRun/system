@@ -961,8 +961,18 @@ export const getWorkersQuery = () => ({
   action: 'workerstatus',
 });
 
-export const pushToCycleQueueQuery = (billrun_key, generate_pdf, include_aids = [], exclude_aids = []) => {
-  let config = { billrun_key };
+export const pushToCycleQueueQuery = (
+  billrun_key,
+  generate_pdf,
+  include_aids = [],
+  exclude_aids = [],
+  scheduler = false
+) => {
+  let config = {
+    billrun_key,
+    generate_pdf: isValueOn(generate_pdf),
+  };
+
   if (include_aids.length > 0) {
     config['include'] = include_aids;
   }
@@ -972,8 +982,11 @@ export const pushToCycleQueueQuery = (billrun_key, generate_pdf, include_aids = 
 
   const formData = new FormData();
   formData.append('job_type', 'Cycle');
-  formData.append('generate_pdf', isValueOn(generate_pdf) ? 1 : 0);
   formData.append('config', JSON.stringify(config));
+
+  if (scheduler !== false) {
+    formData.append('schedule', scheduler);
+  }
 
   return ({
     api: 'queue',
@@ -1016,6 +1029,22 @@ export const getChargesScheduleQuery = () => {
     });
 }
 
+export const getCyclesScheduleQuery = () => {
+  const formData = new FormData();
+  formData.append('job_type', 'Cycle');
+  formData.append('future_only', 1);
+  formData.append('include_cancelled', 0);
+
+  return ({
+    api: 'queue',
+    action: 'latestjob',
+    options: {
+      method: 'POST',
+      body: formData,
+    },
+  });
+}
+
 export const getChargeQuery = (md5) => {
     const formData = new FormData();
     formData.append('job_md5', md5);
@@ -1042,6 +1071,20 @@ export const getChargeCancelQuery = (md5) => {
         body: formData,
       },
     });
+}
+
+export const getCycleCancelQuery = (md5) => {
+  const formData = new FormData();
+  formData.append('job_md5', md5);
+
+  return ({
+    api: 'queue',
+    action: 'canceljob',
+    options: {
+      method: 'POST',
+      body: formData,
+    },
+  });
 }
 
 export const getChargeCreateQuery = (data, scheduler) => {

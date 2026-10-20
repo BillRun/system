@@ -9,8 +9,13 @@ import {
   getChargeAllCycleQuery,
   getConfirmationOperationAllQuery,
   getConfirmationOperationInvoiceQuery,
+  getCyclesScheduleQuery,
+  getCycleCancelQuery,
 } from '../common/ApiQueries';
 import { startProgressIndicator, finishProgressIndicator } from './progressIndicatorActions';
+import moment from 'moment';
+import { getConfig } from '../common/Util';
+import { getList } from '@/actions/listActions';
 
 export const runBillingCycle = (billrunKey, rerun = false, generatePdf = true) => (dispatch) => { // eslint-disable-line import/prefer-default-export
   dispatch(startProgressIndicator());
@@ -21,11 +26,33 @@ export const runBillingCycle = (billrunKey, rerun = false, generatePdf = true) =
 };
 
 // eslint-disable-next-line max-len
-export const runBillingCycleWithWorkers = (billrunKey, isGeneratePdf = true, include_aids = [], exclude_aids = []) => (dispatch) => { // eslint-disable-line import/prefer-default-export
+export const runBillingCycleWithWorkers = (billrunKey, isGeneratePdf = true, include_aids = [], exclude_aids = [], schedule = null) => (dispatch) => { // eslint-disable-line import/prefer-default-export
   dispatch(startProgressIndicator());
-  const query = pushToCycleQueueQuery(billrunKey, isGeneratePdf, include_aids, exclude_aids);
+
+  const apiDateTimeFormat = getConfig('apiDateTimeFormat', '');
+  let scheduler = false;
+
+  if (schedule) {
+    const scheduleDate = moment(schedule);
+    if (moment.isMoment(scheduleDate) && scheduleDate.isValid()) {
+      scheduler = scheduleDate.utc().format(apiDateTimeFormat);
+    }
+  }
+
+  const query = pushToCycleQueueQuery(
+    billrunKey,
+    isGeneratePdf,
+    include_aids,
+    exclude_aids,
+    scheduler
+  );
+
+  const successMessage = scheduler
+    ? 'Cycle scheduled successfully!'
+    : 'Cycle started successfully!';
+
   return apiBillRun(query)
-    .then(success => dispatch(apiBillRunSuccessHandler(success, 'Cycle started successfully!')))
+    .then(success => dispatch(apiBillRunSuccessHandler(success, successMessage)))
     .catch(error => dispatch(apiBillRunErrorHandler(error, 'Error running cycle')));
 };
 
@@ -88,3 +115,16 @@ export const getConfirmationInvoicesStatus = invoiceIds => (dispatch) => {
     })
     .catch(error => dispatch(apiBillRunErrorHandler(error, 'Cannot get invoice confirmation status')));
 };
+
+export const getCyclesSchedule = () => dispatch =>
+  dispatch(getList('cycles_schedule', getCyclesScheduleQuery()));
+
+export const cancelCycleSchedule = jobMd5 => (dispatch) =>
+  apiBillRun(getCycleCancelQuery(jobMd5))
+    .then((success) => {
+      dispatch(apiBillRunSuccessHandler(success, 'Cycle schedule cancelled'));
+      return dispatch(getList('cycles_schedule', getCyclesScheduleQuery()));
+    })
+    .catch(error =>
+      dispatch(apiBillRunErrorHandler(error, 'Error cancelling cycle schedule'))
+    );

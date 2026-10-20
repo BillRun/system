@@ -19,13 +19,17 @@ import {
   runBillingCycle,
   runResetCycle,
   chargeAllCycle,
-  runBillingCycleWithWorkers
+  runBillingCycleWithWorkers,
+  getCyclesSchedule,
+  cancelCycleSchedule,
 } from '@/actions/cycleActions';
 import {
   showFormModal,
   showConfirmModal,
+  setFormModalError,
 } from "@/actions/guiStateActions/pageActions";
 import { clearItems } from '@/actions/entityListActions';
+import { chargingDaySelector } from '@/selectors/settingsSelector';
 
 
 class RunCycle extends Component {
@@ -75,6 +79,7 @@ class RunCycle extends Component {
 
   componentDidMount() {
     this.props.dispatch(getList('charge_status', getChargeStatusQuery()));
+    this.props.dispatch(getCyclesSchedule());
   }
 
   componentDidUpdate() {
@@ -117,6 +122,7 @@ class RunCycle extends Component {
     this.props.dispatch(clearList('charge_status'));
     this.props.dispatch(clearList('charge_status_refresh'));
     this.props.dispatch(clearList('billrunInvoices'));
+    this.props.dispatch(clearList('cycles_schedule'));
   }
 
   unsetAutoRefresh = () => {
@@ -249,6 +255,97 @@ class RunCycle extends Component {
     return cycleAdditionalData.get('cycle_status', selectedCycle.get('cycle_status', ''));
   }
 
+  getScheduledJobForSelectedCycle = () => {
+    const { cyclesSchedule } = this.props;
+    const { selectedCycle } = this.state;
+    const billrunKey = selectedCycle.get('billrun_key', '');
+
+    if (!billrunKey || !List.isList(cyclesSchedule)) {
+      return null;
+    }
+
+    let result = null;
+    let resultSchedule = null;
+
+    cyclesSchedule.forEach((job) => {
+      if (Number(job.get('cancelled', 0)) === 1) {
+        return;
+      }
+
+      const jobBillrunKey = job.getIn(
+        ['body', 'config', 'billrun_key'],
+        ''
+      );
+
+      if (jobBillrunKey !== billrunKey) {
+        return;
+      }
+
+      const schedule = moment(job.get('schedule', null));
+
+      if (!schedule.isValid() || !schedule.isAfter(moment())) {
+        return;
+      }
+
+      if (resultSchedule === null || schedule.isBefore(resultSchedule)) {
+        result = job;
+        resultSchedule = schedule;
+      }
+    });
+
+    return result;
+  }
+
+  getNextScheduledJob = () => {
+    const { cyclesSchedule } = this.props;
+
+    if (!List.isList(cyclesSchedule)) {
+      return null;
+    }
+
+    const now = moment();
+    let result = null;
+    let resultSchedule = null;
+
+    cyclesSchedule.forEach((job) => {
+      if (Number(job.get('cancelled', 0)) === 1) {
+        return;
+      }
+
+      const schedule = moment(job.get('schedule', null));
+
+      if (!schedule.isValid() || !schedule.isAfter(now)) {
+        return;
+      }
+
+      if (resultSchedule === null || schedule.isBefore(resultSchedule)) {
+        result = job;
+        resultSchedule = schedule;
+      }
+    });
+
+    return result;
+  }
+
+  getScheduleThresholdDate = () => {
+    const { chargingDay } = this.props;
+    const chargingDayNumber = Number.isFinite(chargingDay)
+      ? chargingDay
+      : 1;
+
+    const today = moment().startOf('day');
+    const chargingDate = moment().startOf('day').date(chargingDayNumber);
+
+    if (!chargingDate.isAfter(today, 'day')) {
+      chargingDate.add(1, 'month');
+    }
+
+    return chargingDate.subtract(10, 'days');
+  }
+
+  getAllowCurrentCycleSchedule = () =>
+    moment().isSameOrAfter(this.getScheduleThresholdDate(), 'day');
+
   isSelectedCycleWithWorkers = () => {
     const { cycleAdditionalData } = this.props;
     return cycleAdditionalData.get('job_md5', '').length > 0;
@@ -289,6 +386,10 @@ class RunCycle extends Component {
   getRunCycleActions = () => {
     const { isWorkers } = this.props;
     const selectedCycleStatus = this.getSelectedCycleStatus();
+    const hasScheduleForSelected = !!this.getScheduledJobForSelectedCycle();
+    const hasAnyScheduledCycle = !!this.getNextScheduledJob();
+    const allowCurrentCycleSchedule = this.getAllowCurrentCycleSchedule();
+    const isCurrentCycle = selectedCycleStatus === 'current';
     return ([{
       label: 'Run!',
       onClick: this.onClickRun,
@@ -296,6 +397,7 @@ class RunCycle extends Component {
       type: 'start',
       actionStyle: 'primary',
       actionSize: 'small',
+      enable: !hasAnyScheduledCycle,
     }, {
       label: 'Run!',
       onClick: this.onClickPartialRun,
@@ -303,6 +405,7 @@ class RunCycle extends Component {
       type: 'start',
       actionStyle: 'primary',
       actionSize: 'small',
+      enable: !hasAnyScheduledCycle,
     }, {
       label: 'Re-run',
       onClick: this.onClickRerun,
@@ -323,6 +426,21 @@ class RunCycle extends Component {
       show: ['finished'].includes(selectedCycleStatus),
       type: 'reset',
       actionStyle: 'primary',
+      actionSize: 'small',
+    }, {
+      label: 'Schedule',
+      onClick: this.onClickSchedule,
+      show: ['to_run', 'current'].includes(selectedCycleStatus),
+      type: 'move',
+      actionStyle: 'default',
+      actionSize: 'small',
+      enable: !hasAnyScheduledCycle && (!isCurrentCycle || allowCurrentCycleSchedule),
+    }, {
+      label: 'Cancel schedule',
+      onClick: this.onClickCancelSchedule,
+      show: hasScheduleForSelected,
+      type: 'remove',
+      actionStyle: 'danger',
       actionSize: 'small',
     }]);
   }
@@ -377,6 +495,58 @@ class RunCycle extends Component {
     this.props.dispatch(showConfirmModal(confirm));
   }
 
+  onClickSchedule = () => {
+    const config = {
+      title: `Are you sure you want Schedule Run cycle ${getCycleName(this.props.cycleAdditionalData)}`,
+      skipConfirmOnClose: false,
+      onOk: this.onSchedule,
+      labelOk: 'Schedule Run',
+    };
+
+    return this.props.dispatch(showFormModal(Map({
+      include: [],
+      exclude: [],
+      isRerun: false,
+      isSchedule: true,
+    }), PartialForm, config));
+  }
+
+  onSchedule = (settings) => {
+    const schedule = moment(settings.get('schedule', null));
+
+    if (!schedule.isValid() || !schedule.isAfter(moment())) {
+      this.props.dispatch(
+        setFormModalError('schedule', 'Select a future date and time')
+      );
+      return false;
+    }
+
+    return this.onPartialRun(settings);
+  }
+
+  onClickCancelSchedule = () => {
+    const scheduledJob = this.getScheduledJobForSelectedCycle();
+
+    if (!scheduledJob) {
+      return;
+    }
+
+    const jobMd5 = scheduledJob.get('md5', '');
+
+    if (!jobMd5) {
+      return;
+    }
+
+    const confirm = {
+      type: 'delete',
+      message: `Are you sure you want to cancel schedule for cycle ${getCycleName(this.props.cycleAdditionalData)}?`,
+      onOk: () => this.props.dispatch(cancelCycleSchedule(jobMd5)),
+      labelOk: 'Cancel schedule',
+    };
+
+    this.props.dispatch(showConfirmModal(confirm));
+  }
+
   onClickPartialRun = (isRerun = false) => {
     const config = {
       title: `Are you sure you want run cycle ${getCycleName(this.props.cycleAdditionalData)}`,
@@ -406,10 +576,12 @@ class RunCycle extends Component {
     this.props.dispatch(clearItems('billruns'));
     const include = settings.get('include', []);
     const exclude = settings.get('exclude', []);
-    this.props.dispatch(runBillingCycleWithWorkers(selectedCycle.get('billrun_key', ''), isGeneratePdf, include, exclude))
+    const schedule = settings.get('schedule', null);
+    return this.props.dispatch(runBillingCycleWithWorkers(selectedCycle.get('billrun_key', ''), isGeneratePdf, include, exclude, schedule))
       .then((response) => {
         if (response.status) {
           this.timerRefreshAfterRun = setTimeout(this.reloadCycleData, 1000);
+          this.props.dispatch(getCyclesSchedule());
         }
       });
   }
@@ -467,6 +639,35 @@ class RunCycle extends Component {
     const baseFilter = {
       billrun_key: billrunKey,
     };
+    const scheduledJob = this.getScheduledJobForSelectedCycle();
+    const nextScheduledJob = this.getNextScheduledJob();
+    const hasAnyScheduledCycle = !!nextScheduledJob;
+
+    const scheduledCycleKeyGlobal = nextScheduledJob
+      ? nextScheduledJob.getIn(['body', 'config', 'billrun_key'], '')
+      : '';
+
+    let scheduledAtLabel = '';
+
+    if (scheduledJob) {
+      const scheduleMoment = moment(scheduledJob.get('schedule', null));
+
+      if (scheduleMoment.isValid()) {
+        scheduledAtLabel =
+          `Scheduled to run on ${scheduleMoment.format('DD/MM/YY HH:mm')}`;
+      }
+    }
+
+    const allowCurrentCycleSchedule = this.getAllowCurrentCycleSchedule();
+    const thresholdDate = this.getScheduleThresholdDate();
+
+    const scheduledCycleMessage =
+      `Cycle ${scheduledCycleKeyGlobal} is scheduled. `
+      + 'Until it is cancelled or done another cycle cannot run.';
+
+    const thresholdMessage =
+      'It will be possible to schedule this cycle only from the '
+      + `${thresholdDate.date()}th of the month.`;
 
     return (
       <div className="run-cycle">
@@ -479,10 +680,15 @@ class RunCycle extends Component {
                   <Col sm={6} lg={6}>
                     <CyclesSelector
                       onChange={this.onChangeSelectedCycle}
-                      statusesToDisplay={List(['past'])}
+                      statusesToDisplay={List(['past', 'present'])}
                       selectedCycles={selectedCycleName}
                       timeStatus={true}
                     />
+                    {scheduledAtLabel && (
+                      <div className="mt5 text-muted">
+                        {scheduledAtLabel}
+                      </div>
+                    )}
                   </Col>
                 </FormGroup>
                 <FormGroup>
@@ -559,6 +765,30 @@ class RunCycle extends Component {
                     </div>
                   </Col>
                 </FormGroup>
+                {hasAnyScheduledCycle && ['to_run', 'current'].includes(cycleStatus) && (
+                  <FormGroup>
+                    <Col sm={3} lg={2} as={ControlLabel} />
+                    <Col sm={6} lg={6}>
+                      <div className="text-muted">
+                        <small>{scheduledCycleMessage}</small>
+                      </div>
+                    </Col>
+                  </FormGroup>
+                )}
+
+                {!hasAnyScheduledCycle
+                  && !allowCurrentCycleSchedule
+                  && billrunKey !== ''
+                  && cycleStatus === 'current' && (
+                  <FormGroup>
+                    <Col sm={3} lg={2} as={ControlLabel} />
+                    <Col sm={6} lg={6}>
+                      <div className="text-muted">
+                        <small>{thresholdMessage}</small>
+                      </div>
+                    </Col>
+                  </FormGroup>
+                )}
               </Form>
               {shouldDisplayBillrunData && (
                 <CycleData
@@ -584,6 +814,8 @@ const mapStateToProps = (state, props) => ({
   chargeStatus: state.list.get('charge_status', List()).get(0) || Map(),
   chargeStatusRefreshed: state.list.get('charge_status_refresh', List()).get(0) || Map(),
   isWorkers: isWorkersSelector(state, props),
+  cyclesSchedule: state.list.get('cycles_schedule', List()),
+  chargingDay: chargingDaySelector(state, props),
 });
 
 export default connect(mapStateToProps)(RunCycle);

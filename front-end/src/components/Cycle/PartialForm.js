@@ -5,8 +5,14 @@ import { Form, Col } from 'react-bootstrap';
 import { ControlLabel, FormGroup, HelpBlock, Label } from '@/common/BootstrapCompat';
 import Field from '@/components/Field';
 import { parseIncludeExcludeIdsListValue } from '@/common/Util';
+import moment from 'moment';
 
-const PartialForm = ({ item = Immutable.Map(), updateField }) => {
+const PartialForm = ({
+  item = Immutable.Map(),
+  errors = Immutable.Map(),
+  updateField,
+  setError,
+}) => {
   const [isPartial, togglePartial] = useState(false);
   const [isInclude, toggleInclude] = useState(true);
   const [includeDisplay, setInclude] = useState('');
@@ -18,6 +24,17 @@ const PartialForm = ({ item = Immutable.Map(), updateField }) => {
   const include = item.get('include', []);
   const exclude = item.get('exclude', []);
   const isRerun = item.get('isRerun', false);
+  const isSchedule = item.get('isSchedule', false);
+  const scheduleDate = moment(item.get('schedule', ''));
+  const scheduleError = errors.get('schedule', null);
+
+  const scheduleInputProps = {
+    fieldType: 'datetime',
+    isClearable: false,
+    placeholder: 'Select Start Date...',
+    minDate: moment(),
+    style: { display: 'grid' },
+  };
 
   const onTogglePartial = () => {
     togglePartial(!isPartial);
@@ -28,6 +45,15 @@ const PartialForm = ({ item = Immutable.Map(), updateField }) => {
       setExclude('');
     } 
   }
+
+  const onChangeSchedule = (newDate) => {
+    if (moment.isMoment(newDate) && newDate.isValid()) {
+      updateField('schedule', newDate.format());
+      setError('schedule');
+    } else {
+      updateField('schedule', null);
+    }
+  };
 
   const onChangeInclude = (e) => {
     const value = e.target.value;
@@ -57,6 +83,23 @@ const PartialForm = ({ item = Immutable.Map(), updateField }) => {
           <Col sm={3} as={ControlLabel}></Col>
           <Col sm={8}>
             <Label variant="danger">Cycle data will be reset (except for confirmed invoices)</Label>
+          </Col>
+        </FormGroup>
+      )}
+      {isSchedule && (
+        <FormGroup validationState={scheduleError === null ? null : 'error'}>
+          <Col sm={3} as={ControlLabel}></Col>
+          <Col sm={8}>
+            <Field
+              fieldType="toggeledInput"
+              value={scheduleDate.isValid() ? scheduleDate : null}
+              onChange={onChangeSchedule}
+              label="Schedule"
+              inputProps={scheduleInputProps}
+              disabledDisplayValue={null}
+              suffix={moment.tz.guess()}
+            />
+            {scheduleError !== null && <HelpBlock>{scheduleError}</HelpBlock>}
           </Col>
         </FormGroup>
       )}
@@ -115,6 +158,8 @@ const PartialForm = ({ item = Immutable.Map(), updateField }) => {
 PartialForm.propTypes = {
   item: PropTypes.instanceOf(Immutable.Map),
   updateField: PropTypes.func,
+  errors: PropTypes.instanceOf(Immutable.Map),
+  setError: PropTypes.func,
 };
 
 export default PartialForm;
