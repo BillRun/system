@@ -23,7 +23,7 @@ import {
   selectedFileTypeSelector,
 } from "@/selectors/paymentFilesSelectors";
 import { getSettings } from "@/actions/settingsActions";
-import { showFormModal } from "@/actions/guiStateActions/pageActions";
+import { showFormModal, showConfirmModal } from "@/actions/guiStateActions/pageActions";
 import {
   getRunningRequestPaymentFiles,
   cleanRunningRequestPaymentFiles,
@@ -33,6 +33,7 @@ import {
   setPaymentGateway,
   setFileType,
   cancelTransactionsRequestFile,
+  sendHandlePendingPayments,
 } from "@/actions/paymentFilesActions";
 import { gotEntity } from '@/actions/entityActions';
 import { setPageTitle } from '@/actions/guiStateActions/pageActions';
@@ -192,8 +193,52 @@ class RequestPaymentFiles extends Component {
       { type: "view", onClick: this.onShowDetails, helpText: "Details", onClickColumn: "stamp" },
       { type: "report", onClick: this.goToReport, helpText: this.getHelpTextForReport, show: this.isFinished, enable: this.getAffectsBills},
       { type: "cancel", onClick: this.onClickCancelFile, helpText: "Cancel File", show: this.isCancellable, enable: this.isCancellable },
+      { type: "approve", onClick: this.onAskApprovePendingPayments, helpText: "Approve pending payments", show: this.hasPendingPayments },
+      { type: "reject", onClick: this.onAskRejectPendingPayments, helpText: "Reject pending payments", show: this.hasPendingPayments },
     ];
   }
+
+  hasPendingPayments = (item) => this.isFinished(item)
+    && this.getAffectsBills(item)
+    && item.get("cancellation_status", "") === ""
+    && item.get("file_status", "") !== "assume_approved"
+    && item.get("waiting_for_confirmation", false) === true;
+
+  onAskApprovePendingPayments = (data) => this.onAskHandlePendingPayments(data, 'approve');
+
+  onAskRejectPendingPayments = (data) => this.onAskHandlePendingPayments(data, 'reject');
+
+  onAskHandlePendingPayments = (data, operation) => {
+    const linkedResponseFiles = data.get("linked_approval_files", 0) + data.get("linked_rejection_files", 0);
+    if (linkedResponseFiles > 0) {
+      this.confirmHandlePendingPayments(data, operation);
+      return;
+    }
+    const warning = {
+      message: "There are no rejection / approval files associated with the current file! Continue?",
+      labelOk: "Continue",
+      type: "delete",
+      // the confirm modal is closed right after onOk, open the next one after it
+      onOk: () => setTimeout(() => this.confirmHandlePendingPayments(data, operation), 0),
+    };
+    this.props.dispatch(showConfirmModal(warning));
+  };
+
+  confirmHandlePendingPayments = (data, operation) => {
+    const action = operation === 'approve' ? 'Approve' : 'Reject';
+    const confirm = {
+      message: `${action} all pending payments associated with this file? This action is irreversible.`,
+      labelOk: action,
+      type: "delete",
+      onOk: () => this.onHandlePendingPaymentsOk(data, operation),
+    };
+    this.props.dispatch(showConfirmModal(confirm));
+  };
+
+  onHandlePendingPaymentsOk = (data, operation) => this.props
+    .dispatch(sendHandlePendingPayments(data.get("stamp", ""), operation))
+    .then(this.reloadData)
+    .catch(this.reloadData);
 
   getFilterFields = () => [{ id: "creation_time", placeholder: this.getLabel("creation_time") }];
 
@@ -310,6 +355,9 @@ class RequestPaymentFiles extends Component {
     { field_name: 'warnings', multiple: true },
     { field_name: 'info', multiple: true },
     { field_name: 'affects_bills' },
+    { field_name: 'linked_approval_files' },
+    { field_name: 'linked_rejection_files' },
+    { field_name: 'waiting_for_confirmation', type: 'boolean' },
   ];
 
   getTableFields = () => [
@@ -339,6 +387,10 @@ class RequestPaymentFiles extends Component {
     info: 1,
     affects_bills: 1,
     cancellation_status: 1,
+    file_status: 1,
+    linked_approval_files: 1,
+    linked_rejection_files: 1,
+    waiting_for_confirmation: 1,
   });
 
   getDefaultSort = () => Map({ creation_time: -1 });
@@ -462,7 +514,10 @@ class RequestPaymentFiles extends Component {
     item.get('affects_bills', true) === true &&
     item.get('process_time', '') !== '' &&
     !this.isCancellationInProgress(item) &&
-    !this.isCancelled(item);
+    !this.isCancelled(item) &&
+    // no payments left waiting for confirmation (all approved / rejected) - nothing to cancel.
+    // Files generated before the flag existed don't have it, so only an explicit false hides the action
+    item.get('waiting_for_confirmation', true) !== false;
 
   onClickCancelFile = (item) => {
     this.setState({ showCancelWarning: true, cancelTarget: item });

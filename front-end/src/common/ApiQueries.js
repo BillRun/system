@@ -574,6 +574,22 @@ export const cancelTransactionsRequestFileQuery = (logStamp, paymentGateway) => 
   ],
 });
 
+export const handleAcceptPendingPaymentsQuery = logStamp => ({
+  api: 'custompaymentgateway',
+  action: 'approvePendingPayments',
+  params: [
+    { log_stamp: logStamp },
+  ],
+});
+
+export const handleRejectPendingPaymentsQuery = logStamp => ({
+  api: 'custompaymentgateway',
+  action: 'rejectPendingPayments',
+  params: [
+    { log_stamp: logStamp },
+  ],
+});
+
 export const sendTransactionsReceiveFileQuery = (paymentGateway, fileType, file, paymentsFileType, source) => {
   const formData = new FormData();
   formData.append('payment_gateway', paymentGateway);

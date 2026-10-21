@@ -61,7 +61,17 @@ class Billrun_Canceller_TransactionsRequestFile {
 
 		Billrun_Factory::log("Starting cancellation for transactions_request file: {$this->logStamp}", Zend_Log::INFO);
 
+		// no approve / reject / reversals on the same file meanwhile
+		$fileLock = new Billrun_Generator_PaymentGateway_Custom_TransactionsRequestFileOperationsLock($this->logStamp);
+		$locked = false;
 		try {
+			if (!($locked = $fileLock->lock())) {
+				throw new Exception($fileLock->getLockedMessage());
+			}
+			// also when the worker is run from the CLI
+			if (!Billrun_Generator_PaymentGateway_Custom_TransactionsRequest::isRequestFileCompleted($logEntry)) {
+				throw new Exception(Billrun_Generator_PaymentGateway_Custom_TransactionsRequest::getRequestFileNotCompletedMessage($this->logStamp));
+			}
 			$this->deleteRemote();
 			$this->cancelTransactions();
 			$this->markTransactionsRequestCancelled();
@@ -69,6 +79,10 @@ class Billrun_Canceller_TransactionsRequestFile {
 			$this->handleError($th);
 		} catch (Exception $ex) {
 			$this->handleError($ex);
+		} finally {
+			if ($locked && !$fileLock->release()) {
+				Billrun_Factory::log("Problem in releasing the lock of transactions request file {$this->logStamp}", Zend_Log::ALERT);
+			}
 		}
 
 		Billrun_Factory::log("Cancellation complete for transactions_request file: {$this->logStamp}", Zend_Log::INFO);
@@ -149,6 +163,7 @@ class Billrun_Canceller_TransactionsRequestFile {
 		$cancelledCount      = 0;
 		$nonCancellable      = [];
 		$repairCancellations = [];
+		$paymentManager      = Billrun_PaymentManager::getInstance();
 
 		try {
 			foreach ($payments as $rawPayment) {
@@ -172,8 +187,27 @@ class Billrun_Canceller_TransactionsRequestFile {
 					$repairCancellations[] = $payment->getCancellationPayment();
 					continue;
 				}
-				$payment->cancel();
-				$cancelledCount++;
+				// same account lock as charging / CPF generation / reversals, so the account's bills are not changed by both at once.
+				// A busy account fails the step - the already cancelled payments are counted and a re-run resumes from here
+				$accountLock = ['action' => 'charge_account', 'aid' => $payment->getAid()];
+				if (!$paymentManager->lockPaymentAction($accountLock)) {
+					throw new Exception("Charging is already running for account {$accountLock['aid']} (transaction {$payment->getId()}) - retry the cancellation later");
+				}
+				try {
+					// reload the payment under the account lock - it might have been changed meanwhile
+					$payment = Billrun_Bill_Payment::getInstanceByid($payment->getId(), 'RP_PRIMARY');
+					if (is_null($payment) || $payment->isRejected() || $payment->isCancelled()) {
+						Billrun_Factory::log("Transaction " . $rawPayment['txid'] . " is no longer cancellable. Skipping.", Zend_Log::DEBUG);
+						$nonCancellable[] = $rawPayment['txid'];
+						continue;
+					}
+					$payment->cancel();
+					$cancelledCount++;
+				} finally {
+					if (!$paymentManager->releasePaymentAction($accountLock)) {
+						Billrun_Factory::log("Problem in releasing operation charge_account for account {$accountLock['aid']} in file {$this->logStamp} cancellation", Zend_Log::ALERT);
+					}
+				}
 			}
 
 			if (!empty($repairCancellations)) {
@@ -224,6 +258,7 @@ class Billrun_Canceller_TransactionsRequestFile {
 		if (is_array($result) && (empty($result['ok']) || $result['n'] != 1)) {
 			Billrun_Factory::log("Failed to mark file {$this->logStamp} as cancelled: " . print_r($result, true), Zend_Log::ALERT);
 		}
+		Billrun_Generator_PaymentGateway_Custom_TransactionsRequest::refreshPendingPaymentsFlag($this->logStamp);
 		$this->logEntry = null;
 		Billrun_Factory::log("Finished step mark_cancelled for file {$this->logStamp}", Zend_Log::DEBUG);
 	}

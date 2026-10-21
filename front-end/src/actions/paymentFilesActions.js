@@ -11,7 +11,10 @@ import {
   sendGenerateNewFileQuery,
   sendTransactionsReceiveFileQuery,
   cancelTransactionsRequestFileQuery,
+  handleAcceptPendingPaymentsQuery,
+  handleRejectPendingPaymentsQuery,
 } from '@/common/ApiQueries';
+import { showDanger } from './alertsActions';
 
 export const actions = {
   SET_FILE_TYPE: 'SET_FILE_TYPE',
@@ -112,6 +115,29 @@ export const cancelTransactionsRequestFile = (logStamp, paymentGateway) => (disp
     .then(success => dispatch(apiBillRunSuccessHandler(success, 'File cancellation initiated')))
     .catch(error => {
       dispatch(apiBillRunErrorHandler(error, 'Error cancelling file'));
+      return Promise.reject();
+    });
+}
+
+const pendingPaymentsOperations = {
+  approve: { query: handleAcceptPendingPaymentsQuery, label: 'Approving' },
+  reject: { query: handleRejectPendingPaymentsQuery, label: 'Rejecting' },
+};
+
+export const sendHandlePendingPayments = (logStamp, operation) => (dispatch) => {
+  if (!Object.prototype.hasOwnProperty.call(pendingPaymentsOperations, operation)) {
+    dispatch(showDanger(`Unknown pending payments operation: ${operation}`));
+    return Promise.reject();
+  }
+  const query = pendingPaymentsOperations[operation].query(logStamp);
+  return apiBillRun(query)
+    .then((success) => {
+      // runs in the background - the file's pending payments flag is updated when it ends
+      const successMessage = `${pendingPaymentsOperations[operation].label} pending payments initiated`;
+      return dispatch(apiBillRunSuccessHandler(success, successMessage));
+    })
+    .catch(error => {
+      dispatch(apiBillRunErrorHandler(error, 'Error'));
       return Promise.reject();
     });
 }

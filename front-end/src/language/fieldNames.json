@@ -269,7 +269,10 @@
     "status": "Status",
     "status_failed_files": "Failed files",
     "status_finished_files": "Finished files",
-    "status_running_files": "Running files"
+    "status_running_files": "Running files",
+    "linked_approval_files": "Approval files",
+    "linked_rejection_files": "Rejection files",
+    "waiting_for_confirmation": "Pending payments"
   },
   "bills": {
     "cpg_name": "Custom Payment Gateway Name",

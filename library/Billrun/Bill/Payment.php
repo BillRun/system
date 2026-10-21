@@ -507,6 +507,42 @@ abstract class Billrun_Bill_Payment extends Billrun_Bill {
 		return $cancellationPayment;
 	}
 
+	/**
+	 * Approve a payment waiting for confirmation, the same way an approval response file does:
+	 * confirm it, mark the bills it pays as paid, and trigger the charge / refund success events.
+	 */
+	public function approve() {
+		Billrun_Factory::log('Approving pending transaction ' . $this->getId(), Zend_Log::DEBUG);
+		$this->setPending(false);
+		$this->updateConfirmation();
+		$this->markApproved('Completed', 'RP_PRIMARY');
+		$billData = $this->getRawData();
+		if (isset($billData['left_to_pay']) && $billData['due'] > (0 + Billrun_Bill::precision)) {
+			Billrun_Factory::dispatcher()->trigger('afterRefundSuccess', array($billData));
+		}
+		if (isset($billData['left']) && $billData['due'] < (0 - Billrun_Bill::precision)) {
+			Billrun_Factory::dispatcher()->trigger('afterChargeSuccess', array($billData));
+		}
+	}
+
+	/**
+	 * Reject a payment waiting for confirmation, the same way a rejection response file does:
+	 * save its rejection (negative) payment, mark it rejected and detach it from its linked bills.
+	 * @param string $rejectionCode the rejection code saved on the rejection payment
+	 * @return Billrun_Bill_Payment the saved rejection payment
+	 */
+	public function reject($rejectionCode = 'manual_rejection') {
+		Billrun_Factory::log('Rejecting pending transaction ' . $this->getId(), Zend_Log::DEBUG);
+		$this->setPending(false);
+		$rejection = $this->getRejectionPayment(['status' => $rejectionCode]);
+		$rejection->setConfirmationStatus(false);
+		$rejection->save();
+		$this->markRejected();
+		$this->updatePastRejectionsOnProcessingFiles();
+		Billrun_Factory::dispatcher()->trigger('afterRejection', array($this->getRawData()));
+		return $rejection;
+	}
+
 	public function getCountry() {
 		return isset($this->data['country']) ? $this->data['country'] : '';
 	}

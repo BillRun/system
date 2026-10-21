@@ -80,7 +80,7 @@ const Action = (props) => {
     'fa-pencil': type === 'edit',
     'fa-files-o': type === 'clone',
     'fa-file-excel-o': ['export_csv', 'export'].includes(type),
-    'danger-red': ['enable', 'remove', 'cancel'].includes(type),
+    'danger-red': ['enable', 'remove', 'cancel', 'reject'].includes(type),
     'fa-trash-o': type === 'remove',
     'fa-toggle-off': type === 'enable',
     'fa-toggle-on': type === 'disable',
@@ -99,6 +99,8 @@ const Action = (props) => {
     'fa-forward': type === 're-start',
     'fa-retweet': type === 'reset',
     'fa-ban': type === 'cancel',
+    'fa-check': type === 'approve',
+    'fa-times': type === 'reject',
   }), [type]);
   const actionClassName = useMemo(() => classNames(actionClass, {
     'btn-xs': effectiveActionSize === 'xsmall',

@@ -20,7 +20,32 @@ class Billrun_Generator_PaymentGateway_Custom_Reversals extends Billrun_Generato
 	protected static $type = 'reversals';
 	protected $filterParams = array('log_stamp', 'original_txid');
 
+	/**
+	 * Reverse while holding the source transactions request file's lock - no approve / reject / cancel / other reversals on it meanwhile
+	 */
 	public function load() {
+		$logStamp = !empty($this->options['log_stamp']) ? $this->options['log_stamp'] : null;
+		if (empty($logStamp)) {
+			// reports the missing log_stamp
+			return $this->loadReversals();
+		}
+		$fileLock = new Billrun_Generator_PaymentGateway_Custom_TransactionsRequestFileOperationsLock($logStamp);
+		if (!$fileLock->lock()) {
+			$message = $fileLock->getLockedMessage();
+			$this->logFile->updateLogFileField('errors', $message);
+			$this->logFile->saveLogFileFields();
+			throw new Exception($message);
+		}
+		try {
+			$this->loadReversals();
+		} finally {
+			if (!$fileLock->release()) {
+				Billrun_Factory::log("Problem in releasing the lock of transactions request file " . $logStamp, Zend_Log::ALERT);
+			}
+		}
+	}
+
+	protected function loadReversals() {
 		if (!$this->validateExtraParams()) {
 			$message = "Parameters not validated for file type " . $this->configByType['file_type'] . '. No file was generated.';
 			$this->logFile->updateLogFileField('errors', $message);
@@ -38,7 +63,7 @@ class Billrun_Generator_PaymentGateway_Custom_Reversals extends Billrun_Generato
 		}
 		$originalTxids = $this->parseOriginalTxids(!empty($this->options['original_txid']) ? $this->options['original_txid'] : null);
 
-		$this->assertSourceLogNotAssumeApproved($logStamp);
+		$this->validateSourceRequestFile($logStamp);
 
 		Billrun_Factory::log()->log('Parameters are valid for reversals file type ' . $this->configByType['file_type'] . '. Starting to pull bills..', Zend_Log::INFO);
 
@@ -237,11 +262,12 @@ class Billrun_Generator_PaymentGateway_Custom_Reversals extends Billrun_Generato
 	}
 
 	/**
-	 * Defensive check on the source log file (transactions_request) referenced by log_stamp.
+	 * Validate the source transactions request file referenced by log_stamp:
+	 * it exists, it is not assume_approved, its generation finished and it was not cancelled / is not being cancelled.
 	 * The bill-level assume_approved flag is the primary gate (already in loadReversibleBills query);
 	 * this is the file-level gate that gives a clearer error.
 	 */
-	protected function assertSourceLogNotAssumeApproved($logStamp) {
+	protected function validateSourceRequestFile($logStamp) {
 		$sourceLog = Billrun_Factory::db()->logCollection()->query(array(
 			'source' => 'custom_payment_files',
 			'stamp' => $logStamp,
@@ -252,6 +278,13 @@ class Billrun_Generator_PaymentGateway_Custom_Reversals extends Billrun_Generato
 		}
 		if ($sourceLog->get('file_status') === Billrun_Generator_PaymentGateway_Custom_TransactionsRequest::ASSUME_APPROVED_FILE_STATE) {
 			throw new Exception("Reversals are not applicable on assume_approved transactions_request file (log_stamp $logStamp)");
+		}
+		// the source file must be fully generated and sent
+		if (!static::isRequestFileCompleted($sourceLog)) {
+			throw new Exception(static::getRequestFileNotCompletedMessage($logStamp));
+		}
+		if (!empty($sourceLog['cancellation_status'])) {
+			throw new Exception("Reversals are not applicable on transactions_request file that was cancelled or is being cancelled (log_stamp $logStamp)");
 		}
 	}
 
