@@ -151,6 +151,7 @@ class apiCancelTransactionsRequestFileCest
             'payment_gateway'     => 'TestGateway',
             'file_name'           => 'api_cancel_test.txt',
             'payments_file_type'  => 'test_type',
+            'process_time'        => Mongodloid_TypeConverter::fromMongodloid(new Mongodloid_Date()),
         ], $extra);
         if (is_null($cancellationStatus)) {
             unset($entry['cancellation_status']);
