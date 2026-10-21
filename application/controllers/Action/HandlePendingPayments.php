@@ -31,6 +31,6 @@ class Handle_pending_paymentsAction extends Action_Base {
 			return;
 		}
 
-		$this->getController()->addOutput("Finished to {$operation} pending payments of log_stamp: {$logStamp} - {$details['handled']} handled, {$details['failed']} failed");
+		$this->getController()->addOutput("Finished to {$operation} pending payments of log_stamp: {$logStamp} - {$details['handled']} handled, {$details['skipped']} skipped, {$details['failed']} failed");
 	}
 }

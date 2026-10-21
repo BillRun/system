@@ -696,6 +696,7 @@ class Billrun_Generator_PaymentGateway_Custom_TransactionsRequest extends Billru
 		$startTime = new Mongodloid_Date();
 		Billrun_Factory::log("Starting to " . $operation . " pending payments of transactions request file " . $fileStamp, Zend_Log::INFO);
 		$handled = 0;
+		$skipped = 0;
 		$errors = [];
 		$pendingPayments = Billrun_Factory::db()->billsCollection()->setReadPreference('RP_PRIMARY')->query(static::getPendingPaymentsQuery($fileStamp))->cursor();
 		$paymentsToHandle = [];
@@ -718,6 +719,7 @@ class Billrun_Generator_PaymentGateway_Custom_TransactionsRequest extends Billru
 				$payment = Billrun_Bill_Payment::getInstanceByid($txid, 'RP_PRIMARY');
 				if (is_null($payment) || !$payment->isWaiting() || $payment->isRejected() || $payment->isCancelled()) {
 					Billrun_Factory::log("Payment " . $txid . " of transactions request file " . $fileStamp . " is no longer pending, skipping it", Zend_Log::NOTICE);
+					$skipped++;
 					continue;
 				}
 				if ($operation == static::APPROVE_PENDING_PAYMENTS) {
@@ -743,14 +745,15 @@ class Billrun_Generator_PaymentGateway_Custom_TransactionsRequest extends Billru
 			'start_time' => date(Billrun_Base::base_datetimeformat, $startTime->sec),
 			'end_time' => date(Billrun_Base::base_datetimeformat),
 			'handled' => $handled,
+			'skipped' => $skipped,
 			'failed' => count($errors),
 			'errors' => $errors,
 		];
 		Billrun_Factory::log("Pending payments handling summary of transactions request file " . $fileStamp . ": " . json_encode($summary), Zend_Log::DEBUG);
-		Billrun_Factory::log("Finished to " . $operation . " " . $handled . " pending payments of transactions request file " . $fileStamp . ", " . count($errors) . " failed", Zend_Log::INFO);
 		return [
 			'operation' => $operation,
 			'handled' => $handled,
+			'skipped' => $skipped,
 			'failed' => count($errors),
 			'errors' => $errors,
 			static::PENDING_PAYMENTS_FIELD => $hasPendingPayments,

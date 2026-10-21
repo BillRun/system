@@ -79,22 +79,16 @@ class CustompaymentgatewayController extends ApiController {
 		$options['log_stamp']     = $request->get('log_stamp');
 		$options['original_txid'] = $request->get('original_txid');
 
-		if (empty($options['log_stamp'])) {
-			return $this->setError("Missing mandatory log_stamp parameter");
+		try {
+			Billrun_Generator_PaymentGateway_Custom_Reversals::validateReversalsRequest($options['log_stamp']);
+		} catch (Exception $ex) {
+			return $this->setError("Cannot reverse file " . $options['log_stamp'] . ": " . $ex->getMessage());
 		}
+		// needed for the API status - the API only dispatches the request, so it reports a busy file right away
+		// instead of returning success for a run that will fail on the lock (the lock itself is taken in Reversals::load)
 		$fileLock = new Billrun_Generator_PaymentGateway_Custom_TransactionsRequestFileOperationsLock($options['log_stamp']);
 		if ($fileLock->isLocked()) {
 			return $this->setError($fileLock->getLockedMessage());
-		}
-		$sourceLog = Billrun_Factory::db()->logCollection()->query(['stamp' => $options['log_stamp'], 'payments_file_type' => 'transactions_request'])->cursor()->current();
-		if ($sourceLog->isEmpty()) {
-			return $this->setError("Source transactions_request log file with stamp " . $options['log_stamp'] . " not found");
-		}
-		if (!Billrun_Generator_PaymentGateway_Custom_TransactionsRequest::isRequestFileCompleted($sourceLog)) {
-			return $this->setError("Cannot reverse file " . $options['log_stamp'] . ": " . Billrun_Generator_PaymentGateway_Custom_TransactionsRequest::getRequestFileNotCompletedMessage($options['log_stamp']));
-		}
-		if (!empty($sourceLog['cancellation_status'])) {
-			return $this->setError("Cannot reverse file " . $options['log_stamp'] . ": the file was cancelled or is being cancelled");
 		}
 
 		// params / parameters are not supported for reversals yet - log a notice and ignore.
@@ -150,58 +144,12 @@ class CustompaymentgatewayController extends ApiController {
 		$logStamp      = $request->get('log_stamp');
 		$paymentGateway = $request->get('payment_gateway');
 
-		if (empty($logStamp)) {
-			return $this->setError('Missing log_stamp parameter');
+		try {
+			$logEntry = Billrun_Canceller_TransactionsRequestFile::validateCancellationRequest($logStamp, $paymentGateway);
+		} catch (Exception $ex) {
+			return $this->setError($ex->getMessage());
 		}
-		if (empty($paymentGateway)) {
-			return $this->setError('Missing payment_gateway parameter');
-		}
-
-		$log      = Billrun_Factory::db()->logCollection();
-		// current() returns an empty entity (never null) when there is no match,
-		// so test the raw data rather than the entity object
-		$logEntry = $log->query(['stamp' => $logStamp, 'type' => 'custom_payment_gateway'])->cursor()->current()->getRawData();
-
-		if (empty($logEntry)) {
-			return $this->setError("Log entry not found for stamp: {$logStamp}");
-		}
-		if (empty($logEntry['affects_bills'])) {
-			return $this->setError("File cancellation is only supported for files with affects_bills = true");
-		}
-		if (!Billrun_Generator_PaymentGateway_Custom_TransactionsRequest::isRequestFileCompleted($logEntry)) {
-			return $this->setError("Cannot cancel file {$logStamp}: " . Billrun_Generator_PaymentGateway_Custom_TransactionsRequest::getRequestFileNotCompletedMessage($logStamp));
-		}
-		$fileGateway = $logEntry['payment_gateway'] ?? '';
-		if ($paymentGateway !== $fileGateway) {
-			return $this->setError("payment_gateway '{$paymentGateway}' does not match the file's payment gateway '{$fileGateway}'");
-		}
-
-		$currentStatus = $logEntry['cancellation_status'] ?? '';
-		//WHAT ABOUT ASSUME_APPROVED_FILE_STATE??
-		if ($currentStatus === Billrun_Generator_PaymentGateway_Custom_TransactionsRequest::CANCELLED_FILE_STATE) {
-			return $this->setError('File is already cancelled');
-		}
-		if ($currentStatus === Billrun_Generator_PaymentGateway_Custom_TransactionsRequest::CANCELLATION_IN_PROGRESS_FILE_STATE) {
-			return $this->setError('File cancellation is already in progress');
-		}
-
-		// Check the bills themselves rather than counters on the log entry:
-		// confirmation_time is only stamped by response processing (assume_approved
-		// bills lack it), rejected is only set when the bank rejected the transaction
-		$bankProcessedBill = Billrun_Factory::db()->billsCollection()->query([
-			'log_stamp' => $logStamp,
-			'$or' => [
-				['confirmation_time' => ['$exists' => true]],
-				['rejected' => true],
-			],
-		])->cursor()->limit(1)->count();
-		if ($bankProcessedBill > 0) {
-			return $this->setError("Cannot cancel file {$logStamp}: transactions were already approved or rejected by the bank");
-		}
-		$fileLock = new Billrun_Generator_PaymentGateway_Custom_TransactionsRequestFileOperationsLock($logStamp);
-		if ($fileLock->isLocked()) {
-			return $this->setError($fileLock->getLockedMessage());
-		}
+		$log = Billrun_Factory::db()->logCollection();
 
 		// Guarded update — a concurrent cancel request that passed the checks above
 		// must not spawn a second job for the same file

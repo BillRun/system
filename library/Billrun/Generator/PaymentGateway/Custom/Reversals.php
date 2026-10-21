@@ -63,7 +63,7 @@ class Billrun_Generator_PaymentGateway_Custom_Reversals extends Billrun_Generato
 		}
 		$originalTxids = $this->parseOriginalTxids(!empty($this->options['original_txid']) ? $this->options['original_txid'] : null);
 
-		$this->validateSourceRequestFile($logStamp);
+		static::validateReversalsRequest($logStamp);
 
 		Billrun_Factory::log()->log('Parameters are valid for reversals file type ' . $this->configByType['file_type'] . '. Starting to pull bills..', Zend_Log::INFO);
 
@@ -262,12 +262,20 @@ class Billrun_Generator_PaymentGateway_Custom_Reversals extends Billrun_Generato
 	}
 
 	/**
-	 * Validate the source transactions request file referenced by log_stamp:
-	 * it exists, it is not assume_approved, its generation finished and it was not cancelled / is not being cancelled.
+	 * Validate a request to reverse payments of a transactions request file:
+	 * the log stamp, and the source transactions request file - it exists, it is not assume_approved,
+	 * its generation finished and it was not cancelled / is not being cancelled.
 	 * The bill-level assume_approved flag is the primary gate (already in loadReversibleBills query);
 	 * this is the file-level gate that gives a clearer error.
+	 * Used both before dispatching the request (API) and when running it (CLI / worker, under the file lock).
+	 *
+	 * @param string $logStamp - the source transactions request file's log stamp
+	 * @throws Exception with the reason the request cannot be handled
 	 */
-	protected function validateSourceRequestFile($logStamp) {
+	public static function validateReversalsRequest($logStamp) {
+		if (empty($logStamp)) {
+			throw new Exception("Missing mandatory log_stamp parameter");
+		}
 		$sourceLog = Billrun_Factory::db()->logCollection()->query(array(
 			'source' => 'custom_payment_files',
 			'stamp' => $logStamp,

@@ -33,7 +33,7 @@ class Billrun_Job_HandlePendingPayments extends Billrun_Job_Abstract {
 			return;
 		}
 
-		Billrun_Factory::log("Finished to {$operation} pending payments of transactions_request file {$logStamp}: {$details['handled']} handled, {$details['failed']} failed", Zend_Log::INFO);
+		Billrun_Factory::log("Finished to {$operation} pending payments of transactions_request file {$logStamp}: {$details['handled']} handled, {$details['skipped']} skipped, {$details['failed']} failed", Zend_Log::INFO);
 	}
 
 }
