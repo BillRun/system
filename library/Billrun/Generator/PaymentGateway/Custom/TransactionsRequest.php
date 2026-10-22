@@ -754,7 +754,6 @@ class Billrun_Generator_PaymentGateway_Custom_TransactionsRequest extends Billru
 	 * @param string $fileStamp - the transactions request file's log stamp
 	 * @param string $operation - approve / reject
 	 * @param string $username - the user who asked for the operation
-	 * @return array summary of the handled payments
 	 * @throws Exception when the request is not valid (see validatePendingPaymentsRequest)
 	 */
 	public static function handlePendingPayments($fileStamp, $operation, $username = null) {
@@ -767,7 +766,7 @@ class Billrun_Generator_PaymentGateway_Custom_TransactionsRequest extends Billru
 		try {
 			// under the lock, so the file can't change between the check and the run
 			static::validatePendingPaymentsFile($fileStamp);
-			return static::runPendingPayments($fileStamp, $operation, $username);
+			static::runPendingPayments($fileStamp, $operation, $username);
 		} finally {
 			if (!$fileLock->release()) {
 				Billrun_Factory::log("Problem in releasing the lock of transactions request file " . $fileStamp, Zend_Log::ALERT);
@@ -777,7 +776,6 @@ class Billrun_Generator_PaymentGateway_Custom_TransactionsRequest extends Billru
 
 	protected static function runPendingPayments($fileStamp, $operation, $username) {
 		$startTime = new Mongodloid_Date();
-		Billrun_Factory::log("Starting to " . $operation . " pending payments of transactions request file " . $fileStamp, Zend_Log::INFO);
 		$handled = 0;
 		$skipped = 0;
 		$errors = [];
@@ -821,7 +819,7 @@ class Billrun_Generator_PaymentGateway_Custom_TransactionsRequest extends Billru
 				}
 			}
 		}
-		$hasPendingPayments = static::refreshPendingPaymentsFlag($fileStamp);
+		static::refreshPendingPaymentsFlag($fileStamp);
 		$summary = [
 			'operation' => $operation,
 			'created_by' => $username,
@@ -833,13 +831,5 @@ class Billrun_Generator_PaymentGateway_Custom_TransactionsRequest extends Billru
 			'errors' => $errors,
 		];
 		Billrun_Factory::log("Pending payments handling summary of transactions request file " . $fileStamp . ": " . json_encode($summary), Zend_Log::DEBUG);
-		return [
-			'operation' => $operation,
-			'handled' => $handled,
-			'skipped' => $skipped,
-			'failed' => count($errors),
-			'errors' => $errors,
-			static::PENDING_PAYMENTS_FIELD => $hasPendingPayments,
-		];
 	}
 }

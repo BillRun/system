@@ -23,17 +23,14 @@ class Billrun_Job_HandlePendingPayments extends Billrun_Job_Abstract {
 		$logStamp = $this->config['log_stamp'] ?? '';
 		$operation = $this->config['operation'] ?? '';
 		Billrun_Factory::log("Starting to {$operation} pending payments of transactions_request file {$logStamp}", Zend_Log::INFO);
-
 		try {
-			$details = Billrun_Generator_PaymentGateway_Custom_TransactionsRequest::handlePendingPayments($logStamp, $operation, $this->config['created_by'] ?? null);
+			Billrun_Generator_PaymentGateway_Custom_TransactionsRequest::handlePendingPayments($logStamp, $operation, $this->config['created_by'] ?? null);
 		} catch (Throwable $th) {
 			// swallow so the job completes and is not re-pulled from the queue
 			Billrun_Factory::log()->log($th->getTraceAsString(), Zend_Log::ERR);
 			Billrun_Factory::log()->log("Pending payments job failed for file {$logStamp}: " . $th->getMessage(), Zend_Log::ALERT);
-			return;
 		}
-
-		Billrun_Factory::log("Finished to {$operation} pending payments of transactions_request file {$logStamp}: {$details['handled']} handled, {$details['skipped']} skipped, {$details['failed']} failed", Zend_Log::INFO);
+		Billrun_Factory::log("Finished to {$operation} pending payments of transactions_request file {$logStamp}", Zend_Log::INFO);
 	}
 
 }
