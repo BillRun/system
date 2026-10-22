@@ -72,7 +72,10 @@ class Billrun_Log extends Zend_Log {
 	 * @param LogPriority $priority - The priority of the crash, Critical by default.
 	 */
 	public function logCrash($e, $priority = Billrun_Log::CRIT) {
-		$log = print_R('Exception type : ' . get_class($e) . PHP_EOL .
+		$contextKeys = ['REQUEST_METHOD', 'REQUEST_URI', 'REMOTE_ADDR', 'REQUEST_TIME_FLOAT', 'SCRIPT_FILENAME', 'PWD', 'LOGNAME', 'argv'];
+		$context = array_intersect_key($_SERVER, array_flip($contextKeys));
+		$log = print_r($context, true) . PHP_EOL .
+			print_R('Exception type : ' . get_class($e) . PHP_EOL .
 				'Error code : ' . $e->getCode() . PHP_EOL .
 				'Error message: ' . $e->getMessage() . PHP_EOL .
 				'File: ' . $e->getFile() . PHP_EOL .
