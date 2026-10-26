@@ -3,14 +3,14 @@ from php:8.4-fpm
 
 RUN apt-get update && apt-get install -y \
         wget  \
-		libpng-dev zlib1g-dev libzip-dev libgmp-dev  \
+		libpng-dev zlib1g-dev libzip-dev libgmp-dev libldap2-dev  \
                 libssl-dev unzip \ 
                 openjdk-21-jre-headless \
     && pecl install yaf \
     && pecl install mongodb-2.1.8 \
     && pecl install xdebug \
     && docker-php-ext-enable yaf mongodb xdebug \
-    && docker-php-ext-install pcntl bcmath gd zip sockets gmp
+    && docker-php-ext-install pcntl bcmath gd zip sockets gmp ldap
 
 RUN  wget 'https://github.com/wkhtmltopdf/packaging/releases/download/0.12.6.1-3/wkhtmltox_0.12.6.1-3.bookworm_amd64.deb' \
 	&& apt-get install -y ./wkhtmltox_0.12.6.1-3.bookworm_amd64.deb

@@ -28,6 +28,7 @@ class LoginForm extends Component {
     resetPassword: false,
     sending: false,
     authOptions: [],
+    credentialProvider: '', // empty - BillRun account, otherwise the name of a credentials-flow provider (e.g. LDAP)
   };
 
   componentDidMount() {
@@ -57,10 +58,14 @@ class LoginForm extends Component {
 
 
   clickLogin = (e) => {
-    const { username, password } = this.state;
+    const { username, password, authOptions, credentialProvider } = this.state;
+    const provider = authOptions.find(opt => opt.name === credentialProvider);
     this.setState({ progress: true });
     e.preventDefault();
-    this.props.dispatch(userDoLogin(username, password))
+    const login = provider
+      ? userDoLogin(username, password, provider.type, provider.name, 'credentials')
+      : userDoLogin(username, password);
+    this.props.dispatch(login)
       .then(() => {
         if (this.unmounted !== true) {
           this.setState({ progress: false });
@@ -69,8 +74,17 @@ class LoginForm extends Component {
   }
 
   clickExternalProtocol = (protocol, providerName) => {
-    this.props.dispatch(userDoLogin(null, null, protocol, providerName));
+    this.props.dispatch(userDoLogin(null, null, protocol, providerName, 'redirect'));
   }
+
+  onChangeCredentialProvider = (e) => {
+    const { value } = e.target;
+    this.setState({ credentialProvider: value, error: '' });
+  }
+
+  isCredentialsFlow = opt => (opt.flow
+    ? opt.flow === 'credentials'
+    : ['internal', 'ldap'].includes((opt.type || '').toLowerCase()));
 
   clickResetPassword = () => {
     this.setState({ resetPassword: true });
@@ -104,20 +118,39 @@ class LoginForm extends Component {
   }
 
   renderLoginForm = () => {
-    const { error, progress, resetPassword, sending, authOptions } = this.state;
-    const externalOptions = authOptions.filter(opt => opt.type && opt.type.toLowerCase() !== 'internal');
+    const { error, progress, resetPassword, sending, authOptions, credentialProvider } = this.state;
+    const nonInternalOptions = authOptions.filter(opt => opt.type && opt.type.toLowerCase() !== 'internal');
+    const credentialOptions = nonInternalOptions.filter(this.isCredentialsFlow);
+    const externalOptions = nonInternalOptions.filter(opt => !this.isCredentialsFlow(opt));
     return (
       <Col md={4} className="col-md-offset-4" >
         <Panel header="Please Sign In" className="login-panel">
           <Form onSubmit={this.clickLogin}>
             <fieldset>
+              {credentialOptions.length > 0 && (
+                <FormGroup>
+                  <InputGroup>
+                    <InputGroup.Text><i className="fa fa-sign-in fa-fw" /></InputGroup.Text>
+                    <Form.Select
+                      aria-label="Sign in with"
+                      value={credentialProvider}
+                      onChange={this.onChangeCredentialProvider}
+                    >
+                      <option value="">BillRun account</option>
+                      {credentialOptions.map(option => (
+                        <option key={option.name} value={option.name}>{option.label}</option>
+                      ))}
+                    </Form.Select>
+                  </InputGroup>
+                </FormGroup>
+              )}
               <FormGroup validationState={error.length > 0 ? 'error' : null}>
                 <InputGroup>
                   <InputGroup.Text><i className="fa fa-user fa-fw" /></InputGroup.Text>
                   <FormControl
                     autoFocus
                     type="text"
-                    placeholder="Email address"
+                    placeholder={credentialProvider ? 'Username' : 'Email address'}
                     value={this.state.username}
                     onChange={this.onChangeUsername}
                   />
@@ -173,9 +206,11 @@ class LoginForm extends Component {
           })}
           {(error.length > 0) && <Alert variant="danger" style={{ marginTop: 15 }} className="mb0">{error}</Alert>}
           <div style={{ borderTop: '1px solid #eee', marginTop: '15px' }}></div>
-          <Button type="button" variant="link" size="sm" className="btn-block" onClick={this.clickResetPassword} disabled={progress}>
-            Forgot Your Password?
-          </Button>
+          {!credentialProvider && (
+            <Button type="button" variant="link" size="sm" className="btn-block" onClick={this.clickResetPassword} disabled={progress}>
+              Forgot Your Password?
+            </Button>
+          )}
         </Panel>
         {resetPassword && (
           <ResetPassword

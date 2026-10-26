@@ -9,6 +9,7 @@ RUN apt-get update && \
         unzip openjdk-21-jre-headless \
         libssl-dev pkg-config openssl \
         libmemcached-dev \
+        libldap2-dev \
         nginx supervisor \
         gettext-base \
         procps \
@@ -18,7 +19,7 @@ RUN apt-get update && \
     && pecl install memcached \
     && pecl install redis \
     && docker-php-ext-enable yaf mongodb memcached redis \
-    && docker-php-ext-install pcntl bcmath gd zip sockets gmp calendar \
+    && docker-php-ext-install pcntl bcmath gd zip sockets gmp calendar ldap \
     && pip3 install --break-system-packages 'weasyprint>=62' \
     && rm -rf /var/lib/apt/lists/*
 

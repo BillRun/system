@@ -78,15 +78,16 @@ export const userCheckLogin = () => (dispatch) => {
 };
 
 
-export const userDoLogin = (username, password, protocol = 'Internal', provider = null) => (dispatch) => {
-  if (protocol !== 'Internal') {
+export const userDoLogin = (username, password, protocol = 'Internal', provider = null, flow = null) => (dispatch) => {
+  const loginFlow = flow || (protocol === 'Internal' ? 'credentials' : 'redirect');
+  if (loginFlow === 'redirect') {
     const returnTo = window.location.href;
     const query = getExternalLoginQuery(protocol, returnTo, provider);
     const fullRedirectUrl = buildRequestUrl(query);
     window.location.href = fullRedirectUrl;
     return Promise.resolve();
   }
-  const query = getUserLoginQuery(username, password, protocol);
+  const query = getUserLoginQuery(username, password, protocol, provider);
   
   dispatch(startProgressIndicator());
   dispatch(clearLoginError());
