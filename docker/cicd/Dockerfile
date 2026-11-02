@@ -15,11 +15,11 @@ RUN apt-get update && \
         procps \
         python3-pip libpango-1.0-0 libpangoft2-1.0-0 shared-mime-info \
     && pecl install yaf \
-    && pecl install mongodb-2.4.1 \
+    && pecl install mongodb-2.5.5 \
     && pecl install memcached \
     && pecl install redis \
     && docker-php-ext-enable yaf mongodb memcached redis \
-    && docker-php-ext-install pcntl bcmath gd zip sockets gmp calendar ldap \
+    && docker-php-ext-install pcntl bcmath gd zip sockets gmp calendar \
     && pip3 install --break-system-packages 'weasyprint>=62' \
     && rm -rf /var/lib/apt/lists/*
 
