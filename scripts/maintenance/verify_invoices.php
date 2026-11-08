@@ -25,7 +25,7 @@ $log = Billrun_Log::getInstance(array_merge(Billrun_Factory::config()->getConfig
 
 $billrunKey = $argv[4];
 $pdfVerifyExec = Billrun_Factory::config()->getConfigValue('invoice_export.verfiy_pdf_exec','pdfinfo');
-$pdfInfoCheck = exec("which " . escapeshellarg($pdfVerifyExec));
+$pdfInfoCheck = exec("which " . escapeshellcmd($pdfVerifyExec));
 if (empty($pdfInfoCheck)) {
 	$log->log("Couldn't find PDF verification program : ${$pdfVerifyExec}.",Zend_Log::ERR);
 	die(-1);
