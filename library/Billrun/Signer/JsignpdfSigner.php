@@ -78,7 +78,7 @@ class Billrun_Signer_JsignpdfSigner extends Billrun_Signer_SignerAbstract
                 if (!isset($imageConfig[$cleanKey])) {
                     continue;
                 }
-                $params[$k] = escapeshellarg($imageConfig[$cleanKey]);
+                $params[$k] = $imageConfig[$cleanKey];
             }
         }
         
@@ -86,7 +86,7 @@ class Billrun_Signer_JsignpdfSigner extends Billrun_Signer_SignerAbstract
             return $value ? $key . ' ' . $value : $key;
         }, array_keys($params), $params));
         
-        return escapeshellcmd($execPath) . " " . escapeshellarg($this->path) . " " . $paramsStr;
+        return $execPath . " " . escapeshellarg($this->path) . " " . $paramsStr;
     }
 
     public function exec()

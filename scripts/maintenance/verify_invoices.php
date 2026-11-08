@@ -25,7 +25,7 @@ $log = Billrun_Log::getInstance(array_merge(Billrun_Factory::config()->getConfig
 
 $billrunKey = $argv[4];
 $pdfVerifyExec = Billrun_Factory::config()->getConfigValue('invoice_export.verfiy_pdf_exec','pdfinfo');
-$pdfInfoCheck = exec("which " . escapeshellcmd($pdfVerifyExec));
+$pdfInfoCheck = exec("which ${pdfVerifyExec}");
 if (empty($pdfInfoCheck)) {
 	$log->log("Couldn't find PDF verification program : ${$pdfVerifyExec}.",Zend_Log::ERR);
 	die(-1);
@@ -38,7 +38,7 @@ $thinkIdx=0;
 foreach(glob($pdfsPath."*.pdf") as $filePath ) {
 	print($thinkArr[$thinkIdx++ %4] ."\r");
 	$cmdOutput= null;
-	$res = exec(escapeshellcmd($pdfVerifyExec) . " " . escapeshellarg($filePath) . " 2>&1", $cmdOutput);
+	$res = exec("{$pdfVerifyExec} " . escapeshellarg($filePath) . " 2>&1", $cmdOutput);
 	if(empty($res) || !empty(preg_grep('/Error/',$cmdOutput))) {
 		$log->log("{$filePath} is broken {$res}",Zend_Log::WARN);
 		$brokenPdfs[] = $filePath;
@@ -67,7 +67,7 @@ foreach($brokenPdfs as $brokenFile) {
 		$pdfParameters = "--page-size A4 -R 0 -L 0 -T 45 -B 27 --dpi {$dpi} --print-media-type --enable-local-file-access";
 		$log->log('Generating Invoice '.basename($brokenFile).' with dpi of : '.$dpi);
 		exec("$basePdfGenCmd " . escapeshellarg("accounts={$aid},{$aid}") . " " . escapeshellarg("exporter_flags={$pdfParameters}"));
-		if(!empty(exec(escapeshellcmd($pdfVerifyExec) . " " . escapeshellarg($brokenFile) . " 2>/dev/null"))) {
+		if(!empty(exec("{$pdfVerifyExec} " . escapeshellarg($brokenFile) . " 2>/dev/null"))) {
 			$highestDpi = $dpi;
 			$log->log('Invoice generation succesful');
 			break;
