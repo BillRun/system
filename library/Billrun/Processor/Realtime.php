@@ -16,6 +16,8 @@ class Billrun_Processor_Realtime extends Billrun_Processor_Usage {
 
 	static protected $type = 'realtime';
 	
+	protected $realtimeConfig = array();
+	
 	public function __construct($options) {
 		parent::__construct($options);
 		if (!empty($options['default_usaget'])) {
@@ -26,11 +28,16 @@ class Billrun_Processor_Realtime extends Billrun_Processor_Usage {
 		}
 	}
 
+	public function setRealtimeConfig($config = array()) {
+		$this->realtimeConfig = $config;
+	}
+
 	/**
 	 * override abstract method
 	 * @return true
 	 */
 	public function parse($config, $rowsToParse) {
+		   Billrun_Factory::dispatcher()->trigger('beforeRealtimeProcessorParsing', array($this, &$rowsToParse));
 	       foreach ($rowsToParse as $row) {
             $row['usaget'] = $this->getLineUsageType($row);
             if ($row['usaget'] === false) {
@@ -58,6 +65,7 @@ class Billrun_Processor_Realtime extends Billrun_Processor_Usage {
                 $row['urt'] = new Mongodloid_Date($datetime->format('U'));
             }
             $row['eurt'] = $row['urt'];
+			Billrun_Factory::dispatcher()->trigger('afterRealtimeProcessorParsing', array(&$row, $row['type']));
             $this->data['data'][$stamp] = $row;
         }
 
@@ -78,7 +86,7 @@ class Billrun_Processor_Realtime extends Billrun_Processor_Usage {
 		return true;
 	}
 
-	public function process($config, $rowsToProcess = []) {
+	public function process($config = null, $rowsToProcess = []) {
 		Billrun_Factory::dispatcher()->trigger('beforeProcessorParsing', array($this));
 		$this->data['data'] = [];
 		if ($this->parse($config,$rowsToProcess) === FALSE) {
@@ -137,7 +145,7 @@ class Billrun_Processor_Realtime extends Billrun_Processor_Usage {
 	protected function processLines() {
 	}
 	
-	public function process_files() {
+	public function process_files($path = null) {
 		return 0;
 	}
 	
@@ -145,7 +153,7 @@ class Billrun_Processor_Realtime extends Billrun_Processor_Usage {
 		if (!isset($this->data['data'])) {
 			$this->data['data'] = array();
 		}
-		$this->data['data'][] = $row;
+		$this->data['data'][$row['stamp']] = $row;
 		return true;
 	}
 	

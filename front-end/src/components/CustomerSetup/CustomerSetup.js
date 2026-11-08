@@ -1,10 +1,12 @@
 import React, { Component } from 'react';
 import PropTypes from 'prop-types';
 import { connect } from 'react-redux';
-import { withRouter } from 'react-router';
+import withRouter from '@/common/withRouter';
 import Immutable from 'immutable';
-import { Tabs, Tab, Panel } from 'react-bootstrap';
+import { Tabs, Tab } from 'react-bootstrap';
+import { Panel } from '@/common/BootstrapCompat';
 import Customer from './Customer';
+import CustomerHierarchy from './CustomerElements/CustomerHierarchy.js';
 import Subscriptions from './Subscriptions';
 import CustomerAllowances from './CustomerAllowances';
 import {
@@ -45,11 +47,12 @@ import { showSuccess, showAlert } from '@/actions/alertsActions';
 import {
   modeSelector,
   itemSelector,
+  itemSourceSelector,
   idSelector,
   tabSelector,
   messageSelector,
 } from '@/selectors/entitySelector';
-import { currencySelector } from '@/selectors/settingsSelector';
+import { currencySelector, isCustomerHierarchyEnabledSelector } from '@/selectors/settingsSelector';
 import { buildPageTitle, getConfig, getItemId, getFieldName, plansOrServicesToSelectOptions } from '@/common/Util';
 
 
@@ -60,12 +63,14 @@ class CustomerSetup extends Component {
     aid: PropTypes.number,
     mode: PropTypes.string,
     customer: PropTypes.instanceOf(Immutable.Map),
+    originalCustomer: PropTypes.instanceOf(Immutable.Map),
     subscription: PropTypes.instanceOf(Immutable.Map),
     settings: PropTypes.instanceOf(Immutable.Map),
     plans: PropTypes.instanceOf(Immutable.List),
     services: PropTypes.instanceOf(Immutable.List),
     currency: PropTypes.string,
     gateways: PropTypes.instanceOf(Immutable.List),
+    isCustomerHierarchyEnabled: PropTypes.bool,
     allowancesEnabled: PropTypes.bool,
     activeTab: PropTypes.oneOfType([
       PropTypes.string,
@@ -85,12 +90,14 @@ class CustomerSetup extends Component {
   static defaultProps = {
     activeTab: 1,
     customer: Immutable.Map(),
+    originalCustomer: Immutable.Map(),
     subscription: Immutable.Map(),
     settings: Immutable.Map(),
     gateways: Immutable.List(),
     plans: Immutable.List(),
     services: Immutable.List(),
     currency: '',
+    isCustomerHierarchyEnabled: false,
     allowancesEnabled: false,
   };
 
@@ -107,17 +114,26 @@ class CustomerSetup extends Component {
     } else {
       this.props.dispatch(getList('available_gateways', getPaymentGatewaysQuery()));
       this.props.dispatch(getList('available_plans', getPlansKeysQuery({ name: 1, play: 1, description: 1, 'include.services': 1 })));
-      this.props.dispatch(getList('available_services', getServicesKeysWithInfoQuery()));
     }
+    this.props.dispatch(getList('available_services', getServicesKeysWithInfoQuery()));
     if (allowancesEnabled) {
       this.props.dispatch(getList('available_subscriptions', getSubscriptionsWithAidQuery()));
       this.props.dispatch(getList('available_accounts', getAccountsQuery()));
     }
   }
 
-  componentWillReceiveProps(nextProps) {
-    const { customer, mode, itemId } = nextProps;
-    const { customer: oldCustomer, itemId: oldItemId, mode: oldMode } = this.props;
+  
+  componentDidUpdate(prevProps, prevState) { // eslint-disable-line no-unused-vars
+    const { customer, mode, itemId } = this.props;
+    const { customer: oldCustomer, itemId: oldItemId, mode: oldMode } = prevProps;
+    const olgPg = oldCustomer.getIn(['payment_gateway', 'active'], Immutable.List());
+    const pg = customer.getIn(['payment_gateway', 'active'], Immutable.List());
+    // if payment gateway was removed, save customer
+    if (!olgPg.isEmpty() && pg.isEmpty()) {
+      this.onSaveCustomer();
+    }
+  
+    // migrated from UNSAFE_componentWillReceiveProps
     const modeChanged = mode !== oldMode;
     const revisionChanged = getItemId(customer) !== getItemId(oldCustomer);
     if (modeChanged || revisionChanged) {
@@ -129,20 +145,11 @@ class CustomerSetup extends Component {
     }
   }
 
-  componentDidUpdate(prevProps, prevState) { // eslint-disable-line no-unused-vars
-    const { customer } = this.props;
-    const { customer: oldCustomer } = prevProps;
-    const olgPg = oldCustomer.getIn(['payment_gateway', 'active'], Immutable.List());
-    const pg = customer.getIn(['payment_gateway', 'active'], Immutable.List());
-    // if payment gateway was removed, save customer
-    if (!olgPg.isEmpty() && pg.isEmpty()) {
-      this.onSaveCustomer();
-    }
-  }
-
   componentWillUnmount() {
     this.props.dispatch(clearCustomer());
     this.clearSubscriptions();
+    // Reset page title so it does not bleed into the next screen (regression F).
+    this.props.dispatch(setPageTitle(''));
   }
 
   fetchItem = (itemId = this.props.itemId) => {
@@ -265,6 +272,7 @@ class CustomerSetup extends Component {
   render() {
     const {
       customer,
+      originalCustomer,
       settings,
       plans,
       services,
@@ -274,13 +282,14 @@ class CustomerSetup extends Component {
       aid,
       activeTab,
       allowancesEnabled,
+      isCustomerHierarchyEnabled,
     } = this.props;
     
     if (mode === 'loading') {
       return (<LoadingItemPlaceholder onClick={this.handleBack} />);
     }
     
-    const showActionButtons = [1, 3, 4, 7].includes(activeTab);
+    const showActionButtons = [1, 3, 4, 7, 8].includes(activeTab);
     const accountFields = settings.getIn(['account', 'fields'], Immutable.List());
     const subscriberFields = settings.getIn(['subscriber', 'fields'], Immutable.List());
     const allowEdit = mode !== 'view';
@@ -292,17 +301,32 @@ class CustomerSetup extends Component {
       <div className="CustomerSetup">
         <div className="row">
           <div className="col-lg-12">
-            <Tabs defaultActiveKey={activeTab} animation={false} id="CustomerEditTabs" onSelect={this.handleSelectTab}>
+            <Tabs defaultActiveKey={activeTab} transition={false} id="CustomerEditTabs" onSelect={this.handleSelectTab}>
               { !accountFields.isEmpty() &&
                 <Tab title="Customer Details" eventKey={1} key={1}>
                   <Panel style={{ borderTop: 'none' }}>
                     <Customer
                       customer={customer}
+                      originalCustomer={originalCustomer}
+                      allServices={services}
                       action={mode}
                       supportedGateways={gateways}
                       onChange={this.onChangeCustomerField}
                       onRemoveField={this.onRemoveCustomerField}
                       onChangePaymentGateway={this.onClickChangePaymentGateway}
+                    />
+                  </Panel>
+                </Tab>
+              }
+
+              { isCustomerHierarchyEnabled &&
+                <Tab title={getFieldName('hierarchy', 'account')} eventKey={8}>
+                  <Panel style={{ borderTop: 'none' }}>
+                    <CustomerHierarchy
+                      customer={customer}
+                      onChangeField={this.onChangeCustomerField}
+                      onRemoveField={this.onRemoveCustomerField}
+                      isParentChanged={originalCustomer.get('parent_aid', '') !== customer.get('parent_aid', '')}
                     />
                   </Panel>
                 </Tab>
@@ -390,6 +414,7 @@ class CustomerSetup extends Component {
 const mapStateToProps = (state, props) => ({
   itemId: idSelector(state, props, 'customer'),
   customer: itemSelector(state, props, 'customer'),
+  originalCustomer: itemSourceSelector(state, props, 'customer'),
   subscription: itemSelector(state, props, 'subscription'),
   mode: modeSelector(state, props, 'customer'),
   activeTab: tabSelector(state, props),
@@ -401,6 +426,7 @@ const mapStateToProps = (state, props) => ({
   gateways: state.list.get('available_gateways') || undefined,
   currency: currencySelector(state, props) || undefined,
   message: messageSelector(state, props),
+  isCustomerHierarchyEnabled: isCustomerHierarchyEnabledSelector(state, props),
 });
 
 export default withRouter(connect(mapStateToProps)(CustomerSetup));

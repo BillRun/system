@@ -41,7 +41,10 @@ class BillRunAPI extends \Codeception\Module{
             /** @var REST $rest */
             $rest = $this->getModule('REST');
 
-            $rest->sendPOST('oauth2/token', [
+            // Leading slash is required: PhpBrowser resolves a relative URI
+            // against the last visited page, so after e.g. /api/settings a
+            // bare 'oauth2/token' becomes /api/oauth2/token (404).
+            $rest->sendPOST('/oauth2/token', [
                 'grant_type' => 'client_credentials',
                 'client_id' => $testUser,
                 'client_secret' => $testSecret,
@@ -292,6 +295,34 @@ class BillRunAPI extends \Codeception\Module{
     }
 
     /**
+     * Ask for a rebalance (reset lines) of the given account(s) for a billing
+     * cycle through the resetlines API - what the UI calls. The request only
+     * queues the work (a rebalance_queue entry); `--calculate --type rebalance`
+     * performs it.
+     *
+     * @param int|int[]   $aids       account id(s) to reset
+     * @param string|null $billrunKey the cycle to reset (default: the current one)
+     * @param array|null  $query      optional line conditions, sent as JSON
+     * @return string the raw API response
+     */
+    public function resetLines($aids, $billrunKey = null, $query = null)
+    {
+        /** @var REST $rest */
+        $rest = $this->getModule('REST');
+        $rest->amBearerAuthenticated($this->getAccessToken());
+
+        $params = ['aid' => is_array($aids) ? implode(',', $aids) : $aids];
+        if ($billrunKey !== null) {
+            $params['billrun_key'] = $billrunKey;
+        }
+        if ($query !== null) {
+            $params['query'] = json_encode($query);
+        }
+
+        return $rest->sendPOST('/api/resetlines', $params);
+    }
+
+    /**
      * Retrieves settings for a specified category.
      *
      * This function sends a GET request to fetch settings for a given category.
@@ -356,8 +387,11 @@ class BillRunAPI extends \Codeception\Module{
             case 'service':
                 $model = new \Models_Services(['collection' => 'services', 'no_init' => true]);
                 break;
-            case 'rates';
+            case 'rates':
                 $model = new \Models_Rates(['collection' => 'rates', 'no_init' => true]);
+                break;
+            case 'discount':
+                $model = new \Models_Discounts(['collection' => 'discounts', 'no_init' => true]);
                 break;
         }
         return $model;
@@ -605,6 +639,24 @@ class BillRunAPI extends \Codeception\Module{
         return json_decode($ret, true);
     }
     /**
+     * Rejects payments through the reject API.
+     *
+     * @param array $rejections List of rejections, each ['id' => <payment txid>, 'rejection' => ['code' => <code>]].
+     * @return array The response from the reject API.
+     */
+    public function rejectPaymentApi($rejections)
+    {
+        // Get the REST module to send requests
+        /** @var REST $rest */
+        $rest = $this->getModule('REST');
+        $rest->amBearerAuthenticated($this->getAccessToken());
+        $ret = $rest->sendPOST("/api/reject", [
+            'rejections' => json_encode($rejections)
+        ]);
+        return json_decode($ret, true);
+    }
+
+    /**
      * Sends a GET request to the specified PG endpoint with the provided data.
      *
      * @param array $data The data to be sent with the request.
@@ -704,7 +756,7 @@ class BillRunAPI extends \Codeception\Module{
         $ret =  $rest->sendPOST("/realtime", $params);
         return json_decode($ret, true);
     }
-    
+
     function generateDemoValue($type = 'text') {
         switch ($type) {
             case 'boolean':
@@ -791,8 +843,10 @@ class BillRunAPI extends \Codeception\Module{
     }
     
 
-    public function generateDiscount($override = [])
+    public function generateDiscount($override = [], $byApi= false)
   {
+    $customeFields = $this->getCustomFields('discount');
+    $override = array_merge($customeFields, $override);
     //http://billrun/billapi/discounts/create
     $discount = array_merge([
       
@@ -809,8 +863,20 @@ class BillRunAPI extends \Codeception\Module{
         "type" => "monetary"
       
     ], $override);
+    if($byApi){
+        $this->sendBillapiCreate($discount, 'discounts');
 
-    $this->sendBillapiCreate($discount, 'discounts');
+    }else{
+        if(isset($discount["from"]) && !($discount["from"] instanceof \Mongodloid_Date)){
+            $discount["from"] = new \Mongodloid_Date(strtotime($discount['from']));
+        }
+        if(isset($discount["to"]) && !($discount["to"] instanceof \Mongodloid_Date)){
+            $discount["to"] = new \Mongodloid_Date(strtotime($discount['to']));
+        }
+        $model = $this->getModel('discount');
+	    $model->setUpdate($discount);
+        $model->create();
+    }
   }
 
     public function sendOnetimeInvoiceApi(array $cdrs, $aid, $extra_params = []) {
@@ -829,6 +895,51 @@ class BillRunAPI extends \Codeception\Module{
         $ret = $rest->sendGET("/api/onetimeinvoice", $params);
 
         return json_decode($ret, true);
+    }
+
+    /**
+     * Clear Billrun_Base's process-wide singleton cache. Callers that change
+     * file_types / queue.calculators / similar config mid-test should call
+     * this before getInstance() so the new config is picked up rather than a
+     * cached calc/processor built against the previous config.
+     */
+    public function resetBillrunSingletons()
+    {
+        $instances = new \ReflectionProperty('Billrun_Base', 'instance');
+        $instances->setAccessible(true);
+        $instances->setValue(null, []);
+    }
+
+    public static function cleanDB(){
+
+
+        $collections = [
+            'subscribersCollection',
+            'linesCollection',
+            'queueCollection',
+            'servicesCollection',
+            'plansCollection',
+            'discountsCollection',
+            'billrunCollection',
+            'billing_cycleCollection',
+            'ratesCollection',
+            'billsCollection',
+            'operationsCollection',
+            'balancesCollection',
+	        'logCollection',
+	        'archiveCollection',
+            'chargesCollection',
+            'collection_stepsCollection',
+        ];
+
+        foreach ($collections as $collectionMethod) {
+            $collection = \Billrun_Factory::db()->$collectionMethod();
+            if ($collection) {
+                $collection->remove(['_id' => ['$exists' => true]]);
+            }
+        }
+        $events = \Billrun_Factory::db()->eventsCollection();
+        $events->remove(['_id'=>['$exists' => true]]);
     }
     
 }

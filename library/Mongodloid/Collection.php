@@ -137,7 +137,7 @@ class Mongodloid_Collection {
 		// This function changes fields, should I clone fields before sending?
 		$this->setEntityFields($entity, $fields);
 
-		return Mongodloid_Result::getResult($this->updateOne($data, array('$set' => $fields)), __FUNCTION__);
+		return Mongodloid_Result::getResult($this->updateOne( Mongodloid_TypeConverter::fromMongodloid($data), array('$set' => $fields)), __FUNCTION__);
 	}
 
 	/**
@@ -164,6 +164,22 @@ class Mongodloid_Collection {
 	 */
 	public function dropIndex($field) {
 		return Mongodloid_Result::getResult($this->_collection->dropIndex($field), __FUNCTION__);
+	}
+
+	/**
+	 * Drop an index by name only if it currently exists. No-op otherwise.
+	 *
+	 * @param string $indexName
+	 * @return bool true if the index was dropped, false if it didn't exist
+	 */
+	public function dropIndexIfExists($indexName) {
+		foreach ($this->getIndexes() as $idx) {
+			if (isset($idx['name']) && $idx['name'] === $indexName) {
+				$this->dropIndex($indexName);
+				return true;
+			}
+		}
+		return false;
 	}
 
 	/**
@@ -247,10 +263,12 @@ class Mongodloid_Collection {
 	 * @param type $w
 	 * @return mongodloid save result.
 	 */
-	public function save(Mongodloid_Entity $entity, $w = null) {
-		$options = array(
-			'w' => $w
-		);
+	public function save(Mongodloid_Entity $entity, $w = null, array $options = []) {
+		if (empty($options)) {
+			$options = array(
+				'w' => $w
+			);
+		}
 		$this->convertWriteConcernOptions($options);
 		$data = $entity->getRawData();
 		$id = $entity->getId();
@@ -470,8 +488,11 @@ class Mongodloid_Collection {
 	 * @return boolean TRUE on success, or FALSE otherwise.
 	 */
 	public function setReadPreference($readPreference, array $tags = array()) {
+		$strippedReadPreference = preg_replace('/^RP_/', '', $readPreference);
 		if (defined('MongoDB\Driver\ReadPreference::' . $readPreference)) {
 			$mode = constant('MongoDB\Driver\ReadPreference::' . $readPreference);
+		} else if (defined('MongoDB\Driver\ReadPreference::' . $strippedReadPreference)) {
+			$mode = constant('MongoDB\Driver\ReadPreference::' . $strippedReadPreference);
 		} else if (in_array($readPreference, Mongodloid_Connection::$availableReadPreferences)) {
 			$mode = $readPreference;
 		} else {
@@ -481,7 +502,7 @@ class Mongodloid_Collection {
 			'readPreference' => new \MongoDB\Driver\ReadPreference($mode, $tags),
 			'writeConcern' => $this->_collection->getWriteConcern(),
 		];
-		$this->withOptions($options);
+		$this->_collection = $this->withOptions($options);
 		return $this;
 	}
 

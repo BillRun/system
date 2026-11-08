@@ -76,6 +76,9 @@ class Billrun_PaymentGateway_Tranzila extends Billrun_PaymentGateway {
 				'card_brand' => (string) $this->saveDetails['card_brand'],
 				'credit_company' => (string) $this->saveDetails['credit_company'],
 				'card_type' => (string) $this->saveDetails['card_type'],
+				'card_issuer' => (string) $this->saveDetails['card_issuer'],
+				'payment_plan' => (string) $this->saveDetails['payment_plan'],
+				'is_foreign' => (string) $this->saveDetails['is_foreign'],
 				'keepCCDetails' => $this->saveDetails['keepCCDetails'],
 				'terminal_name' => $this->saveDetails['terminal_name'],
 			)
@@ -147,6 +150,9 @@ class Billrun_PaymentGateway_Tranzila extends Billrun_PaymentGateway {
 		$this->saveDetails['auth_number'] = (string) $transaction['authorization_number'];
 		$this->saveDetails['reference_txn_id'] = (string) $transaction['index'];
 		$this->saveDetails['card_type'] = (string) $transaction['card_type'];
+		$this->saveDetails['card_issuer'] = (string) $transaction['card_issuer'] ?? '';
+		$this->saveDetails['payment_plan'] = (string) $transaction['payment_plan'] ?? '';
+		$this->saveDetails['is_foreign'] = (string) $transaction['is_foreign'];
 		$this->saveDetails['credit_company'] = (string) json_decode('"' . trim($transaction['card_description']) . '"');
 		$this->saveDetails['card_brand'] = (string) $transaction['card_brand'];
 		$this->saveDetails['card_acquirer'] = (string) $transaction['clearing_processor'];
@@ -155,6 +161,9 @@ class Billrun_PaymentGateway_Tranzila extends Billrun_PaymentGateway {
 			'uid' => $transaction['uid'],
 			'payment_identifier' => $transaction['tempref'], // shovar
 			'card_type' => $this->saveDetails['card_type'],
+			'card_issuer' => $this->saveDetails['card_issuer'] ?? '',
+			'payment_plan' => $this->saveDetails['payment_plan'] ?? '',
+			'is_foreign' => $this->saveDetails['is_foreign'] ?? '',
 			'credit_company' => $this->saveDetails['credit_company'],
 			'card_brand' => $this->saveDetails['card_brand'],
 			'card_acquirer' => $this->saveDetails['card_acquirer'],
@@ -275,7 +284,7 @@ class Billrun_PaymentGateway_Tranzila extends Billrun_PaymentGateway {
 			$txpost['api_endpoint'] = $options['api_endpoint'];
 		}
 		$req = $this->buildTransactionPost($this->transactionId, $txpost);
-		Billrun_Factory::log("Tranzila payment query request: " . print_R($req, 1), Zend_Log::DEBUG);
+		Billrun_Factory::log("Tranzila payment query request: " . $this->logSafe($req), Zend_Log::DEBUG);
 		$queryResult = Billrun_Util::sendRequest($this->EndpointUrl, $req, Zend_Http_Client::POST, $this->requestHeaders, null, 0);
 		return json_decode($queryResult, 1);
 	}
@@ -408,9 +417,9 @@ class Billrun_PaymentGateway_Tranzila extends Billrun_PaymentGateway {
 		$this->setAuthHeaders();
 		
 		Billrun_Factory::log("Tranzila payment pay request url: " . print_R($this->EndpointUrl, 1), Zend_Log::DEBUG);
-		Billrun_Factory::log("Tranzila payment pay request params: " . print_R($params, 1), Zend_Log::DEBUG);
+		Billrun_Factory::log("Tranzila payment pay request params: " . $this->logSafe($params, [$params['card_number']]), Zend_Log::DEBUG);
 		$result = Billrun_Util::sendRequest($this->EndpointUrl, $this->encodeParams($params), Zend_Http_Client::POST, $this->requestHeaders, null, 0);
-		Billrun_Factory::log("Tranzila payment pay response: " . print_R($result, 1), Zend_Log::DEBUG);
+		Billrun_Factory::log("Tranzila payment pay response: " . $this->logSafe($result, [$params['card_number']]), Zend_Log::DEBUG);
 		$resultObj = json_decode($result, true);
 		
 		if (!is_array($resultObj) || !isset($resultObj['transaction_result'])) {
@@ -474,9 +483,9 @@ class Billrun_PaymentGateway_Tranzila extends Billrun_PaymentGateway {
 			],
 		];
 		$this->EndpointUrl = $this->getEndpointApi() . self::PAY_PATH;
-		Billrun_Factory::log("Tranzila payment query request: " . print_R($params, 1), Zend_Log::DEBUG);
+		Billrun_Factory::log("Tranzila payment query request: " . $this->logSafe($params, [$params['card_number']]), Zend_Log::DEBUG);
 		$queryResult = Billrun_Util::sendRequest($this->EndpointUrl, $this->encodeParams($params), Zend_Http_Client::POST, $this->requestHeaders, null, 0);
-		Billrun_Factory::log("Tranzila payment query response: " . print_R($queryResult, 1), Zend_Log::DEBUG);
+		Billrun_Factory::log("Tranzila payment query response: " . $this->logSafe($queryResult, [$params['card_number']]), Zend_Log::DEBUG);
 
 		$resultObj = json_decode($queryResult, true);
 		if (!is_array($resultObj) || !isset($resultObj['transaction_result'])) {
@@ -527,6 +536,11 @@ class Billrun_PaymentGateway_Tranzila extends Billrun_PaymentGateway {
 	
 	protected function convertReceivedAmount($amount) {
 		return $amount / 100;
+	}
+	
+	public function getTransactionDetails($details) {
+		unset($details['params']['terminal_name']);
+		return parent::getTransactionDetails($details);
 	}
 
 }

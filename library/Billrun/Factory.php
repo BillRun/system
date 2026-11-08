@@ -226,6 +226,63 @@ class Billrun_Factory {
 	}
 
 	/**
+	 * method to retrieve the admin db instance
+	 * admin db should have higher permissions, like sharding and
+	 * create new db scheme, db user and db pass for multi-tenancy support
+	 *
+	 * Sources, in order of precedence:
+	 *   1. BR_ADMDB_* env vars (always override when set)
+	 *   2. 'admindb' config block
+	 *   3. Fall back to the default db() connection
+	 *
+	 * @return Billrun_Db
+	 */
+	static public function admindb() {
+		$options = Billrun_Factory::config()->getConfigValue('admindb');
+		if (!is_array($options)) {
+			$options = [];
+		}
+		self::setAdmindbEnvConfig($options);
+		if (empty($options)) {
+			return self::db();
+		}
+		return self::db($options);
+	}
+
+	/**
+	 * Apply BR_ADMDB_* environment variables to admindb options in-place.
+	 *
+	 * Mirrors Billrun_Config::setDbEnvConfig() for the admin connection. Env
+	 * values take precedence over anything supplied via the 'admindb' config
+	 * block, so a docker/k8s deployment can override individual fields (or
+	 * supply the whole connection) without editing config files.
+	 *
+	 * @param array $options
+	 */
+	static protected function setAdmindbEnvConfig(array &$options) {
+		$envMap = array(
+			'BR_ADMDB_HOST'            => 'host',
+			'BR_ADMDB_PORT'            => 'port',
+			'BR_ADMDB_DBNAME'          => 'name',
+			'BR_ADMDB_USER'            => 'user',
+			'BR_ADMDB_PASS'            => 'password',
+			'BR_ADMDB_AUTHDB'          => 'options.authSource',
+			'BR_ADMDB_TLS'             => 'options.tls',
+			'BR_ADMDB_TLSKEYFILE'      => 'options.tlsCertificateKeyFile',
+			'BR_ADMDB_TLSPASSWORD'     => 'options.tlsCertificateKeyFilePassword',
+			'BR_ADMDB_TLSCAFILE'       => 'options.tlsCAFile',
+			'BR_ADMDB_TLSINSECURE'     => 'options.tlsInsecure',
+			'BR_ADMDB_TLSINVALIDCERT'  => 'options.tlsAllowInvalidCertificates',
+			'BR_ADMDB_TLSINVALIDHOST'  => 'options.tlsAllowInvalidHostnames',
+		);
+		foreach ($envMap as $envVar => $confVar) {
+			if (!empty($envVal = getenv($envVar))) {
+				Billrun_Util::setIn($options, $confVar, $envVal);
+			}
+		}
+	}
+
+	/**
 	 * method to retrieve the cache instance
 	 * 
 	 * @return Billrun_Cache
@@ -261,8 +318,48 @@ class Billrun_Factory {
 	 */
 	static public function mailer() {
 		try {
-			$mailer = new Zend_Mail();
-			$mailerTransport = Billrun_Factory::config()->getConfigValue('mailer.transport');
+            $mailer = new Zend_Mail();
+            $mailerTransport = Billrun_Factory::config()->getConfigValue('mailer.transport');
+			foreach ((array) $mailerTransport as $key => $value) {
+				if (is_string($value) && trim($value) === '') {
+					unset($mailerTransport[$key]);
+				}
+			}
+			if (isset($mailerTransport['auth']) && $mailerTransport['auth'] !== 'oauth2' && empty($mailerTransport['username'])) {
+				// no credentials to authenticate with - use an unauthenticated SMTP session
+				unset($mailerTransport['auth']);
+			}
+			$oauthSettings = isset($mailerTransport['oauth2']) ? $mailerTransport['oauth2'] : [];
+            if (isset($mailerTransport['auth']) && $mailerTransport['auth'] === 'oauth2') {
+				$oauthParams = [
+					'access_token_url' => isset($oauthSettings['token_url']) ? $oauthSettings['token_url'] : '',
+					'cache' => true,
+					'data' => [
+						'client_id'     => isset($oauthSettings['client_id']) ? $oauthSettings['client_id'] : '',
+						'client_secret' => isset($oauthSettings['client_secret']) ? $oauthSettings['client_secret'] : '',
+						'refresh_token' => isset($oauthSettings['refresh_token']) ? $oauthSettings['refresh_token'] : '',
+						'grant_type'    => 'refresh_token',
+					]
+				];
+
+				$authClient = new Billrun_AuthClient_Oauth2($oauthParams);
+				$tokenData = $authClient->fetchTokenData();
+				$accessToken = $tokenData['access_token'] ?? null;
+
+
+				if (isset($tokenData['refresh_token']) && $tokenData['refresh_token'] !== $oauthSettings['refresh_token']) {
+					Billrun_Factory::config()->setConfigValue('mailer.transport.oauth2.refresh_token', $tokenData['refresh_token']);
+					$mailerTransport['oauth2']['refresh_token'] = $tokenData['refresh_token'];
+				}
+                if (!$accessToken) {
+                    throw new Exception('OAuth2 Token generation failed');
+                }
+                $mailerTransport['accessToken'] = $accessToken;                
+                if (!isset($mailerTransport['email']) && isset($mailerTransport['username'])) {
+                    $mailerTransport['email'] = $mailerTransport['username'];
+                }
+            }
+
 			if (!empty($mailerTransport)) {
 				$className = 'Zend_Mail_Transport_' . ucfirst($mailerTransport['type']);
 				$transport = new $className($mailerTransport['host'], $mailerTransport);
@@ -421,7 +518,7 @@ class Billrun_Factory {
 			return new Billrun_Plan($params);
 		}
 		// unique stamp per plan
-		$stamp = Billrun_Util::generateArrayStamp($params);
+		$stamp = Billrun_Util::generateArrayStamp($params,['name','time','id','data']);
 
 		if (!isset(self::$plan[$stamp])) {
 			self::$plan[$stamp] = new Billrun_Plan($params);
@@ -493,8 +590,13 @@ class Billrun_Factory {
 
 	public static function auth() {
 		if (!isset(self::$auth)) {
-			Billrun_Util::setHttpSessionTimeout(null, 'Lax');
-			self::$auth = Zend_Auth::getInstance()->setStorage(new Zend_Auth_Storage_Yaf(Billrun_Factory::config()->getTenant()));
+			if (php_sapi_name() === 'cli') {
+				// no HTTP session in CLI (cron/tests); Yaf_Session hangs/segfaults on PHP 8.5 (BRCD-3318)
+				self::$auth = Zend_Auth::getInstance()->setStorage(new Zend_Auth_Storage_NonPersistent());
+			} else {
+				Billrun_Util::setHttpSessionTimeout(null, 'Lax');
+				self::$auth = Zend_Auth::getInstance()->setStorage(new Zend_Auth_Storage_Yaf(Billrun_Factory::config()->getTenant()));
+			}
 		}
 		return self::$auth;
 	}

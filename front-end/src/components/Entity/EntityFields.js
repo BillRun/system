@@ -2,7 +2,8 @@ import React, { Component } from 'react';
 import PropTypes from 'prop-types';
 import Immutable from 'immutable';
 import { connect } from 'react-redux';
-import { MenuItem, DropdownButton, InputGroup, Panel } from 'react-bootstrap';
+import { DropdownButton, Dropdown } from 'react-bootstrap';
+import { InputGroupButton, Panel } from '@/common/BootstrapCompat';
 import classNames from 'classnames';
 import { titleCase } from 'change-case';
 import { EntityField } from './index';
@@ -25,6 +26,7 @@ class EntityFields extends Component {
     errors: PropTypes.instanceOf(Immutable.Map),
     highlightParams: PropTypes.instanceOf(Immutable.List),
     fieldsFilter: PropTypes.func,
+    defaultHiddenFields: PropTypes.instanceOf(Immutable.List),
     editable: PropTypes.bool,
     isPlaysEnabled: PropTypes.bool,
     onChangeField: PropTypes.func,
@@ -38,6 +40,7 @@ class EntityFields extends Component {
     errors: Immutable.Map(),
     highlightParams: null,
     fieldsFilter: null,
+    defaultHiddenFields: Immutable.List(),
     editable: true,
     isPlaysEnabled: false,
     onChangeField: () => {},
@@ -116,12 +119,14 @@ class EntityFields extends Component {
     this.props.onChangeField(path, undefined);
   }
 
-  filterPrintableFields = field => (
-    field.get('display', false) !== false
+  filterPrintableFields = field => {
+    const { defaultHiddenFields } = this.props;
+    return !defaultHiddenFields.includes(field.get('field_name', ''))
+    && field.get('display', false) !== false
     // && field.get('editable', false) !== false
     && field.get('field_name', '') !== 'tariff_category'
     && field.get('field_name', '') !== 'play'
-  );
+  } 
 
   filterParamsFields = (field) => {
     const { entity } = this.props;
@@ -191,15 +196,17 @@ class EntityFields extends Component {
       });
       const onSelect = () => { this.onAddParam(option.value); };
       return (
-        <MenuItem key={option.value} eventKey={option.value} onSelect={onSelect}>
+        <Dropdown.Item key={option.value} eventKey={option.value} onSelect={onSelect}>
           <span className={menuItemClass}>{option.label}</span>
-        </MenuItem>
+        </Dropdown.Item>
       );
     });
     return (
-      <DropdownButton id="add-param-input" componentClass={InputGroup.Button} className="btn-primary btn btn-xs btn-default" title="Add parameter" >
-        { menuItems }
-      </DropdownButton>
+      <InputGroupButton>
+        <DropdownButton id="add-param-input" title="Add parameter" className="btn-xs">
+          { menuItems }
+        </DropdownButton>
+      </InputGroupButton>
     );
   }
 

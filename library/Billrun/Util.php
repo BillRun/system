@@ -604,9 +604,10 @@ class Billrun_Util {
 		if (!defined('STDERR')) {
 			define('STDERR', fopen('php://stderr', 'w'));
 		}
+
 		$safe_cmd = escapeshellcmd($cmd);
 		$syscmd = "nohup " . $safe_cmd . " > /dev/null 2>&1 &";
-		if (defined('APPLICATION_MULTITENANT') && APPLICATION_MULTITENANT) {
+		if (Billrun_Config::isMultitenantEnabled()) {
 			$syscmd = 'export APPLICATION_MULTITENANT=1 ; ' . $syscmd;
 		}
 
@@ -1023,6 +1024,37 @@ class Billrun_Util {
 	}
 
 	/**
+	 * Coerce a value to a strict boolean, handling bool, int and string ('true'/'false'/'1'/'0'/'yes'/
+	 * 'no'/'on'/'off') representations. Null and empty string return the provided default.
+	 *
+	 * @param mixed $value
+	 * @param bool $default
+	 * @return bool
+	 */
+	static public function toBool($value, $default = false) {
+		if (is_null($value)) {
+			return $default;
+		}
+		if (is_bool($value)) {
+			return $value;
+		}
+		if (is_int($value)) {
+			return $value !== 0;
+		}
+		if (is_float($value)) {
+			return $value != 0.0;
+		}
+		if (is_string($value)) {
+			$normalized = strtolower(trim($value));
+			if ($normalized === '') {
+				return $default;
+			}
+			return !in_array($normalized, array('0', 'false', 'no', 'off'), true);
+		}
+		return (bool) $value;
+	}
+
+	/**
 	 * method to log failed credit
 	 * 
 	 * @param array $row row to log
@@ -1239,7 +1271,7 @@ class Billrun_Util {
 			}
 		}
 		if (empty($output)) {
-			Billrun_Factory::log("Bad RPC result: " . print_r($response, TRUE) . " Parameters sent: " . print_r($data, TRUE), Zend_Log::WARN);
+			Billrun_Factory::log("Bad RPC result: " . print_r($response, TRUE), Zend_Log::WARN);
 			return FALSE;
 		}
 
@@ -1524,6 +1556,9 @@ class Billrun_Util {
 	}
 
 	public static function isValidRegex($regex) {
+		if (!is_string($regex)) {
+			return false;
+		}
 		return !(@preg_match($regex, null) === false);
 	}
 
@@ -1572,7 +1607,7 @@ class Billrun_Util {
 	 */
 	public static function getCmdEnvParams() {
 		$ret = '--env ' . Billrun_Factory::config()->getEnv();
-		if (defined('APPLICATION_MULTITENANT') && APPLICATION_MULTITENANT) {
+		if (Billrun_Config::isMultitenantEnabled()) {
 			$ret .= ' --tenant ' . Billrun_Factory::config()->getTenant();
 		}
 		return $ret;
@@ -1800,6 +1835,9 @@ class Billrun_Util {
 		}
 		
 		if (!is_array($keys)) {
+			if (is_object($keys)) {
+				$keys = (string) $keys;
+			}
 			if (isset($arr[$keys])) {
 				return $arr[$keys];
 			}
@@ -1981,7 +2019,26 @@ class Billrun_Util {
 		
 		return Billrun_Utils_Arrayquery_Query::exists($data, $query);
 	}
-	
+
+	/**
+	 * check all conditions are met
+	 * 
+	 * @param array $row
+	 * @param array $conditions - array of condtions includes the following attributes: "field_name", "op", "value"
+	 * @return boolean
+	 */
+	public static function areConditionsMet($row, $conditions) {
+		 if (empty($conditions)) {
+            return true;
+        }
+		foreach ($conditions as $condition) {
+			if (!Billrun_Util::isConditionMet($row, $condition)) {
+				return false;
+			}
+		}
+		return true;
+	}
+
 	/**
 	 * try to fork, and if successful update the process log stamp
 	 * to match the correct pid after the fork
@@ -2232,4 +2289,35 @@ class Billrun_Util {
 				Billrun_Util::generateArrayStamp( $arr2, $filterFields, true);
 	}
 
+	/**
+	 * Get the base URL from the request object.
+	 */
+	public static function getBaseUrl($request)
+	{
+		$server = $request->getServer();
+		$host = $server['HTTP_HOST'];
+		$protocol = 'http';
+
+		$forwardedProto = !empty($server['HTTP_X_FORWARDED_PROTO'])
+			? trim(explode(',', $server['HTTP_X_FORWARDED_PROTO'])[0])
+			: '';
+
+		if ((!empty($server['HTTPS']) && $server['HTTPS'] !== 'off') ||
+			strtolower($forwardedProto) === 'https'
+		) {
+			$protocol = 'https';
+		}
+
+		return $protocol . '://' . $host . '/';
+	}
+
+	public static function findMatchingEmailTemplate($path, $data = []){
+		$templates = Billrun_Factory::config()->getConfigValue('email_templates.' . $path .'.templates') ?? [];
+		foreach($templates as $template){
+			$conditions = $template['conditions'] ?? [];
+			if (empty($conditions)  || self::areConditionsMet($data, $conditions)){
+				return $template;
+			}
+		}
+	}
 }

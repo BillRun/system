@@ -1,8 +1,8 @@
 import { apiBillRun, apiBillRunErrorHandler, apiBillRunSuccessHandler } from '../common/Api';
 import {
-  getWorkersQuery,
   pushToCycleQueueQuery,
   pushToConfirmQueueQuery,
+  getWorkersQuery,
   getRunCycleQuery,
   getResetCycleQuery,
   getConfirmCycleInvoiceQuery,
@@ -21,6 +21,7 @@ export const runBillingCycle = (billrunKey, rerun = false, generatePdf = true) =
     .catch(error => dispatch(apiBillRunErrorHandler(error, 'Error running cycle')));
 };
 
+// eslint-disable-next-line max-len
 export const runBillingCycleWithWorkers = (billrunKey, isGeneratePdf = true, include_aids = [], exclude_aids = []) => (dispatch) => { // eslint-disable-line import/prefer-default-export
   dispatch(startProgressIndicator());
   const query = pushToCycleQueueQuery(billrunKey, isGeneratePdf, include_aids, exclude_aids);
@@ -88,3 +89,17 @@ export const getConfirmationInvoicesStatus = invoiceIds => (dispatch) => {
     })
     .catch(error => dispatch(apiBillRunErrorHandler(error, 'Cannot get invoice confirmation status')));
 };
+
+export const getWorkersStatus = () => (dispatch) => {
+  dispatch(startProgressIndicator());
+  return apiBillRun(getWorkersQuery())
+    .then((success) => {
+      dispatch(finishProgressIndicator());
+      return true;
+    })
+    .catch((error) => {
+      dispatch(finishProgressIndicator());
+      return false;
+    });
+};
+
