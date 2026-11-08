@@ -162,7 +162,7 @@ class Generator_WEasyPrint extends Generator_WkPdf {
 			unlink($pdf);
 		}
 
-		$cmd = escapeshellcmd($this->weasyprint_exec) . " {$this->exporterFlags} " . escapeshellarg($html) . " " . escapeshellarg($pdf);
+		$cmd = escapeshellcmd($this->weasyprint_exec) . " " . escapeshellcmd($this->exporterFlags) . " " . escapeshellarg($html) . " " . escapeshellarg($pdf);
 		exec($cmd . ' 2>&1', $output, $retval);
 
 		if ($retval !== 0 || !file_exists($pdf)) {

@@ -531,7 +531,7 @@ class Billrun_Util {
 	public static function getForkUrl() {
 		$request = Yaf_Dispatcher::getInstance()->getRequest();
 		$protocol = (empty($request->getServer('HTTPS'))) ? 'http' : 'https';
-		return $protocol . '://' . $request->get('SERVER_ADDR') . '/' . $request->getBaseUri();
+		return $protocol . '://' . $request->getServer('SERVER_ADDR') . '/' . $request->getBaseUri();
 	}
 
 	/**
@@ -551,11 +551,11 @@ class Billrun_Util {
 		$forkUrl = self::getForkUrl();
 		$querystring = http_build_query($params);
 		if (!$post) {
-			$cmd = "wget -O /dev/null '" . $forkUrl . $url . "?" . $querystring .
-				"' > /dev/null & ";
+			$cmd = "wget -O /dev/null " . escapeshellarg($forkUrl . $url . "?" . $querystring) .
+				" > /dev/null & ";
 		} else {
-			$cmd = "wget -O /dev/null '" . $forkUrl . $url . "' --post-data '" . $querystring .
-				"' > /dev/null & ";
+			$cmd = "wget -O /dev/null " . escapeshellarg($forkUrl . $url) . " --post-data " . escapeshellarg($querystring) .
+				" > /dev/null & ";
 		}
 
 //		echo $cmd . "<br />" . PHP_EOL;
@@ -605,8 +605,7 @@ class Billrun_Util {
 			define('STDERR', fopen('php://stderr', 'w'));
 		}
 
-		$safe_cmd = escapeshellcmd($cmd);
-		$syscmd = "nohup " . $safe_cmd . " > /dev/null 2>&1 &";
+		$syscmd = "nohup " . $cmd . " > /dev/null 2>&1 &";
 		if (Billrun_Config::isMultitenantEnabled()) {
 			$syscmd = 'export APPLICATION_MULTITENANT=1 ; ' . $syscmd;
 		}
