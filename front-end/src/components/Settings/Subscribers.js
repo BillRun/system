@@ -44,6 +44,13 @@ const Subscribers = ({ data, typesOptions, onChange, onTestConnection, isChanged
 
   const [localData, setLocalData] = useState(Immutable.Map());
 
+  // saved (no pending subscribers change): drop the pre-edit snapshot, so the saved values are no longer compared to it
+  useEffect(() => {
+    if (!isChanged) {
+      setLocalData(Immutable.Map());
+    }
+  }, [isChanged]);
+
   const type = data.getIn(['subscriber', 'type'], 'db');
   const auth_url = data.getIn(['external_authentication', 'access_token_url'], '');
   const auth_cache = isValueOn(data.getIn(['external_authentication', 'cache'], false));

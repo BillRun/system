@@ -465,13 +465,9 @@ class ConfigModel {
 			return;
 		}
 		Billrun_Factory::log("Updating {$collName} counter from {$lastSeq} to max aid/sid {$maxId}", Zend_Log::INFO);
-		try {
-			$countersColl->insert(array('coll' => $collName, 'seq' => $maxId), array('w' => 1));
-		} catch (Exception $e) {
-			if (!in_array($e->getCode(), Mongodloid_General::DUPLICATE_UNIQUE_INDEX_ERROR)) { // duplicate = the counter already holds this seq
-				throw $e;
-			}
-		}
+		// the counter is behind max id, so the init id is the inserted seq (a parallel generated id moves it to the next free seq)
+		$seq = $subscribersColl->createAutoInc(null, $maxId);
+		Billrun_Factory::log("{$collName} counter updated to {$seq}", Zend_Log::INFO);
 	}
 		
 	/**
