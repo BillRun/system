@@ -776,7 +776,6 @@ class Mongodloid_Collection {
 					// try again with the next seq
 					continue;
 				}
-				Billrun_Factory::log("Failed to create auto increment {$lastSeq} for collection {$collection_name}: " . $e->getCode() . ' ' . $e->getMessage(), Zend_Log::ALERT);
 			}
 			break;
 		}
