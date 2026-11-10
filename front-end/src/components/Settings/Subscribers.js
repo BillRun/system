@@ -52,6 +52,7 @@ const Subscribers = ({ data, typesOptions, onChange, onTestConnection, isChanged
   const url_gsd = data.getIn(['subscriber', 'external_url'], '');
   const url_gad = data.getIn(['account', 'external_url'], '');
   const url_gba = data.getIn(['billable', 'url'], '');
+  const acceptExternalIds = isValueOn(data.get('accept_external_ids', false));
 
   const isSourceDb = type === 'db';
   const validAuthUrl = isEmptyString(auth_url) || isValidUrl(auth_url) ;
@@ -72,7 +73,8 @@ const Subscribers = ({ data, typesOptions, onChange, onTestConnection, isChanged
     || !isAuthConfigured
   );
 
-  const isDirtyType = localData.isEmpty() ? false : localData.getIn(['subscriber', 'type'], 'db') !== type;
+  const isDirtyType = localData.isEmpty() ? false : (localData.getIn(['subscriber', 'type'], 'db') !== type
+    || isValueOn(localData.get('accept_external_ids', false)) !== acceptExternalIds);
   const isDirtyUrl = localData.isEmpty() ? false : (localData.getIn(['subscriber', 'external_url'], '') !== url_gsd
     || localData.getIn(['account', 'external_url'], '') !== url_gad
     || localData.getIn(['billable', 'url'], '') !== url_gba);
@@ -103,7 +105,17 @@ const Subscribers = ({ data, typesOptions, onChange, onTestConnection, isChanged
     onEditForm();
     onChange('subscribers',['account', 'type'], value);
     onChange('subscribers', ['subscriber', 'type'], value);
+    if (value === 'external') {
+      // internal mode only flag (removed by the server on external mode)
+      onChange('subscribers', 'accept_external_ids', false);
+    }
   }
+
+  const onChangeAcceptExternalIds = (e) => {
+    const { value } = e.target;
+    onEditForm();
+    onChange('subscribers', 'accept_external_ids', value);
+  };
 
   const onChangeAuthUrl = (e) => {
     const { value } = e.target;
@@ -169,6 +181,21 @@ const Subscribers = ({ data, typesOptions, onChange, onTestConnection, isChanged
             )}
           </Col>
         </FormGroup>
+
+        {isSourceDb && (
+          <FormGroup>
+            <Col as={ControlLabel} sm={3} lg={2}/>
+            <Col sm={6}>
+              <Field
+                fieldType="checkbox"
+                value={acceptExternalIds}
+                onChange={onChangeAcceptExternalIds}
+                label={getFieldName('ext_subs_accept_external_ids', 'settings')}
+              />
+              <HelpBlock className="mt5">{getFieldName('ext_subs_accept_external_ids_help', 'settings', '')}</HelpBlock>
+            </Col>
+          </FormGroup>
+        )}
 
         {!isSourceDb && (
           <Panel
