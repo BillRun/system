@@ -198,7 +198,11 @@ class Models_Action_Get extends Models_Action {
 
 	protected function prepareProjection() {
 		if (isset($this->request['project'])) {
-			$project = (array) json_decode($this->request['project'], true);
+			if (is_array($this->request['project'])) {
+				$project = $this->request['project'];
+			} else {
+				$project = (array) json_decode($this->request['project'] ?? [], true);
+			}
 			$this->revisionInfoRequested = !empty($project['revision_info']);
 			unset($project['revision_info']);
 			if ($this->revisionInfoRequested) {
