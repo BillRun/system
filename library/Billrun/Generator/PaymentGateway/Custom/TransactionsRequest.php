@@ -44,6 +44,7 @@ class Billrun_Generator_PaymentGateway_Custom_TransactionsRequest extends Billru
 	protected $backedTo = [];
 	protected $locked_aid_bills_to_recharge = [];
 	protected $locked_aids_to_recharge = [];
+	public $customers;
 	protected $defaultLocalDir;
 	protected $hasPendingPayments = false;
 	/**

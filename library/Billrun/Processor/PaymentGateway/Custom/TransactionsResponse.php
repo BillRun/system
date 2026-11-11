@@ -21,6 +21,7 @@ class Billrun_Processor_PaymentGateway_Custom_TransactionsResponse extends Billr
 	protected $tranIdentifierFields = null;
 	protected $take_first = true;
 	protected $dateField;
+	public $transactionsFields;
 	/**
 	 * the transactions request files this response file is linked with: request file stamp => [approval / rejection => true]
 	 * @var array
@@ -160,7 +161,7 @@ class Billrun_Processor_PaymentGateway_Custom_TransactionsResponse extends Billr
 	 */
 	protected function updatePaymentAccordingTheResponse($response, $payment, $row) {
 		$urt = !is_null($this->dateField) ? strtotime($this->getPaymentUrt($row)) : time();
-		if ($response['stage'] == "Completed") { // payment succeeded
+		if ($response['stage'] == "Completed") { // payment succeeded 
                         if ($payment->isPendingPayment()){
                             $payment->setPending(false);
                             $payment->updateConfirmation();
@@ -169,7 +170,7 @@ class Billrun_Processor_PaymentGateway_Custom_TransactionsResponse extends Billr
 							$payment->setExtraFields($this->transactionsFields['success'], ['vendor_response', 'payment_method']);
                             $this->informationArray['transactions']['confirmed']++;			    
                             $this->informationArray['total_confirmed_amount']+=$payment->getAmount();
-   			    Billrun_Factory::log('Confirming transaction ' . $payment->getId() , Zend_Log::INFO);
+                            Billrun_Factory::log('Confirming transaction ' . $payment->getId() , Zend_Log::INFO);
                         }else{
                             Billrun_Factory::log('Transaction ' . $payment->getId() . ' already confirmed', Zend_Log::NOTICE);
                         }
