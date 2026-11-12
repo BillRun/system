@@ -369,18 +369,21 @@ class Models_Entity {
 
 	/**
 	 * on create of a customer / subscriber with external identifiers accepted,
-	 * validate the id (aid / sid) the request supplies as integer instead of generating it
+	 * the request must supply the id (aid / sid) - it is validated as integer instead of generated
 	 *
 	 * @param array $config action config
 	 * @param array $update the request update
 	 * @return array the action config
-	 * @throws Billrun_Exceptions_Api when the supplied value is not a positive integer
+	 * @throws Billrun_Exceptions_Api when the id is missing or is not a positive integer
 	 */
 	protected function acceptExternalIdentifier($config, $update) {
 		$field = $this->getExternalIdentifierFieldName();
-		if ($this->action !== 'create' || empty($field) || !Billrun_Factory::config()->isExternalIdsAccepted()
-			|| !isset($update[$field]) || $update[$field] === '') {
+		if ($this->action !== 'create' || empty($field) || !Billrun_Factory::config()->isExternalIdsAccepted()) {
 			return $config;
+		}
+		// external identifiers accepted: the id is not generated, the request must supply it
+		if (!isset($update[$field]) || $update[$field] === '') {
+			throw new Billrun_Exceptions_Api(0, array(), "Mandatory $field missing, must be a unique positive integer");
 		}
 		$value = $update[$field];
 		if (!Billrun_Util::isPositiveIntegerValue($value)) {
