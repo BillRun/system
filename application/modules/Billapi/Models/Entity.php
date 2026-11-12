@@ -383,7 +383,7 @@ class Models_Entity {
 		}
 		// external identifiers accepted: the id is not generated, the request must supply it
 		if (!isset($update[$field]) || $update[$field] === '') {
-			throw new Billrun_Exceptions_Api(0, array(), "Mandatory $field missing, must be a unique positive integer");
+			throw new Billrun_Exceptions_Api(0, array(), "Mandatory field: $field is missing");
 		}
 		$value = $update[$field];
 		if (!Billrun_Util::isPositiveIntegerValue($value)) {
