@@ -61,7 +61,7 @@ class Billrun_Generator_PaymentGateway_Custom_Reversals extends Billrun_Generato
 			$this->logFile->saveLogFileFields();
 			throw new Exception($message);
 		}
-		$originalTxids = $this->parseOriginalTxids(!empty($this->options['original_txid']) ? $this->options['original_txid'] : null);
+		$originalTxids = static::parseOriginalTxids(!empty($this->options['original_txid']) ? $this->options['original_txid'] : null);
 
 		static::validateReversalsRequest($logStamp);
 
@@ -245,7 +245,7 @@ class Billrun_Generator_PaymentGateway_Custom_Reversals extends Billrun_Generato
 	 *   - string  -> comma/pipe-separated values (API path).
 	 *   - array   -> already-split values (CLI path: Billrun_Controller_Cli auto-splits comma-separated args).
 	 */
-	protected function parseOriginalTxids($raw) {
+	protected static function parseOriginalTxids($raw) {
 		if (empty($raw)) {
 			return array();
 		}
@@ -306,10 +306,37 @@ class Billrun_Generator_PaymentGateway_Custom_Reversals extends Billrun_Generato
 	 * Cancellation records (same txid as their original) are excluded via cancel:{$exists:false}.
 	 */
 	protected function loadReversibleBills($logStamp, $originalTxids) {
+		try {
+			return static::queryReversibleBills($this->gatewayName, $logStamp, $originalTxids);
+		} catch (Exception $ex) {
+			$this->logFile->updateLogFileField('errors', $ex->getMessage());
+			$this->logFile->saveLogFileFields();
+			throw $ex;
+		}
+	}
+
+	/**
+	 * Validate that the request has bills to reverse, before dispatching it (API).
+	 * The run (CLI / worker) loads the bills again under the file lock (loadReversibleBills).
+	 *
+	 * @param string $gatewayName - the payment gateway name
+	 * @param string $logStamp - the source transactions request file's log stamp
+	 * @param string|array $originalTxid - the requested original txids (empty = all the file's cancellable bills)
+	 * @throws Exception when there are no cancellable bills / a requested txid cannot be reversed
+	 */
+	public static function validateReversibleBills($gatewayName, $logStamp, $originalTxid = null) {
+		static::queryReversibleBills($gatewayName, $logStamp, static::parseOriginalTxids($originalTxid), true);
+	}
+
+	/**
+	 * @param boolean $validateOnly - only check the result, without loading the full bills:
+	 *   txid only, and a single bill when no txids given (the strict txids check needs every requested txid)
+	 */
+	protected static function queryReversibleBills($gatewayName, $logStamp, $originalTxids, $validateOnly = false) {
 		$query = array(
 			'type' => 'rec',
 			'log_stamp' => $logStamp,
-			'cpg_name' => $this->gatewayName,
+			'cpg_name' => $gatewayName,
 			'cancel' => array('$exists' => false),
 			'waiting_for_confirmation' => array('$ne' => true),
 			'cancelled' => array('$ne' => true),
@@ -323,7 +350,14 @@ class Billrun_Generator_PaymentGateway_Custom_Reversals extends Billrun_Generato
 		if (!empty($originalTxids)) {
 			$query['txid'] = array('$in' => $originalTxids);
 		}
-		$cursor = $this->bills->query($query)->cursor();
+		$billsQuery = Billrun_Factory::db()->billsCollection()->query($query);
+		if ($validateOnly) {
+			$billsQuery->project(array('txid' => 1));
+		}
+		$cursor = $billsQuery->cursor();
+		if ($validateOnly && empty($originalTxids)) {
+			$cursor->limit(1);
+		}
 		$cancellable = array();
 		foreach ($cursor as $doc) {
 			$cancellable[] = $doc->getRawData();
@@ -333,18 +367,12 @@ class Billrun_Generator_PaymentGateway_Custom_Reversals extends Billrun_Generato
 			$cancellableTxids = array_map(function ($b) { return $b['txid']; }, $cancellable);
 			$notReversible = array_values(array_diff($originalTxids, $cancellableTxids));
 			if (!empty($notReversible)) {
-				$message = "Reversals strict abort: the following original_txid value(s) cannot be reversed under log_stamp $logStamp - either not a confirmed payment record from this transactions_request file, or in a non-cancellable state (already cancelled / rejected / denied / assume_approved / waiting for confirmation): " . implode(', ', $notReversible) . ". Aborting with no mutations.";
-				$this->logFile->updateLogFileField('errors', $message);
-				$this->logFile->saveLogFileFields();
-				throw new Exception($message);
+				throw new Exception("Reversals strict abort: the following original_txid value(s) cannot be reversed under log_stamp $logStamp - either not a confirmed payment record from this transactions_request file, or in a non-cancellable state (already cancelled / rejected / denied / assume_approved / waiting for confirmation): " . implode(', ', $notReversible) . ". Aborting with no mutations.");
 			}
 		}
 
 		if (empty($cancellable)) {
-			$message = "No cancellable bills under log_stamp $logStamp";
-			$this->logFile->updateLogFileField('errors', $message);
-			$this->logFile->saveLogFileFields();
-			throw new Exception($message);
+			throw new Exception("No cancellable bills under log_stamp $logStamp");
 		}
 
 		return $cancellable;

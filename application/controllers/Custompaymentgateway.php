@@ -102,6 +102,13 @@ class CustompaymentgatewayController extends ApiController {
 			return $this->setError("Input validation didn't pass for custom params - " . $res1);
 		}
 
+		// report "no cancellable bills" / a non reversible original_txid right away (the run loads the bills again under the file lock)
+		try {
+			Billrun_Generator_PaymentGateway_Custom_Reversals::validateReversibleBills($options['gateway_name'], $options['log_stamp'], $options['original_txid']);
+		} catch (Exception $ex) {
+			return $this->setError("Cannot reverse file " . $options['log_stamp'] . ": " . $ex->getMessage());
+		}
+
 		try {
 			if (Billrun_Jobsmanager::getInstance()->isWorkerEnabled()) {
 				$jobConfig = [
