@@ -2,6 +2,7 @@ import { apiBillRun, apiBillRunErrorHandler, apiBillRunSuccessHandler } from '..
 import {
   pushToCycleQueueQuery,
   pushToConfirmQueueQuery,
+  getWorkersQuery,
   getRunCycleQuery,
   getResetCycleQuery,
   getConfirmCycleInvoiceQuery,
@@ -128,3 +129,16 @@ export const cancelCycleSchedule = jobMd5 => (dispatch) =>
     .catch(error =>
       dispatch(apiBillRunErrorHandler(error, 'Error cancelling cycle schedule'))
     );
+
+export const getWorkersStatus = () => (dispatch) => {
+  dispatch(startProgressIndicator());
+  return apiBillRun(getWorkersQuery())
+    .then((success) => {
+      dispatch(finishProgressIndicator());
+      return true;
+    })
+    .catch((error) => {
+      dispatch(finishProgressIndicator());
+      return false;
+    });
+};
