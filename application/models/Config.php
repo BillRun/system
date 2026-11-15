@@ -460,7 +460,8 @@ class ConfigModel {
 		}
 		$countersColl = Billrun_Factory::db()->countersCollection();
 		$collName = $subscribersColl->getName();
-		$lastSeq = intval($countersColl->query(array('coll' => $collName))->cursor()->setReadPreference('RP_PRIMARY')->sort(array('seq' => -1))->limit(1)->current()->get('seq'));
+		$lastCounter = $countersColl->query(array('coll' => $collName))->cursor()->setReadPreference('RP_PRIMARY')->sort(array('seq' => -1))->limit(1)->current();
+		$lastSeq = $lastCounter->isEmpty() ? 0 : intval($lastCounter->get('seq'));
 		if ($maxId <= $lastSeq) {
 			return;
 		}
