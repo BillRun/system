@@ -139,7 +139,7 @@ class Billrun_Calculator_Row_Customerpricing extends Billrun_Calculator_Row {
 		}
 		$this->services = [];
 		$this->servicesUsed = array();
-		$this->setCallOffset(isset($this->row['call_offset']) ? $this->row['call_offset'] : 0);
+		$this->setCallOffset($this->row['usagev_offset'] ?? $this->row['call_offset'] ?? 0);
 		// max recursive retryes for value=oldValue tactic
 		$this->concurrentMaxRetries = (int) Billrun_Factory::config()->getConfigValue('updateValueEqualOldValueMaxRetries', 8);
 		$this->pricingField = $this->calculator->getPricingField(); // todo remove this coupling
@@ -680,7 +680,7 @@ class Billrun_Calculator_Row_Customerpricing extends Billrun_Calculator_Row {
 	 */
 	protected function isRateInServicesGroups($rate, $usageType, $services) {
 		foreach ($services as $service) {
-			if ($service->isRateInEntityGroup($rate, $usageType)) {
+			if ($service->isRateInEntityGroup($rate, $usageType, $this->row['urt']->sec)) {
 				return true;
 			}
 		}
@@ -709,7 +709,7 @@ class Billrun_Calculator_Row_Customerpricing extends Billrun_Calculator_Row {
 
 			$serviceName = $service->getName();
 			$serviceQuantity = 1;
-			$serviceGroups = $service->getRateGroups($rate, $usageType, 'without');
+			$serviceGroups = $service->getRateGroups($rate, $usageType, 'without', $this->row['urt']->sec);
 			$aid = $this->row->getRawData()['aid'];
 			foreach ($serviceGroups as $serviceGroup) {
 				$relatedBalance = $this->getRelatedBalance($service, $serviceGroup, $key, $rate, $usageType);
@@ -1204,7 +1204,11 @@ class Billrun_Calculator_Row_Customerpricing extends Billrun_Calculator_Row {
 		return (float) $this->row[$this->pricingField];
 	}
 
-	protected function getServiceQuantity($servicesData = array(), $serviceName) {
+	/**
+	 * @param array $servicesData - pass [] when not needed
+	 * @param string $serviceName
+	 */
+	protected function getServiceQuantity($servicesData, $serviceName) {
 		$quantity = 1;
 		foreach ($servicesData as $service) {
 			if ($service['name'] == $serviceName && !empty($service['quantity'])) {
