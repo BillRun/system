@@ -216,6 +216,15 @@
     "order": 2,
     "parent": "account_receivables"
   },
+  "reversals": {
+    "title": "Reversals",
+    "icon": "",
+    "route": "reversals",
+    "show": true,
+    "roles": [],
+    "order": 3,
+    "parent": "account_receivables"
+  },
   "tax": {
     "title": "Tax",
     "icon": "fa-percent",

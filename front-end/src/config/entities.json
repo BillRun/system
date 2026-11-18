@@ -163,6 +163,20 @@
     "itemType": "logFile",
     "itemsType": "logFiles"
   },
+  "paymentsReversals": {
+    "collection": "log",
+    "uniqueField": "stamp",
+    "itemName": "payments reversals file",
+    "itemsName": "payments reversals files",
+    "itemType": "payment_reversals_file",
+    "itemsType": "payments_reversals_files"
+  },
+  "reversalCandidateBills": {
+    "collection": "bills",
+    "itemType": "reversal_candidate_bill",
+    "itemsType": "reversal_candidate_bills",
+    "settingsKey": "bills"
+  },
   "paymentsTransactionsRequest": {
     "collection": "log",
     "uniqueField": "stamp",
