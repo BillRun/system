@@ -3,7 +3,6 @@ import moment from 'moment';
 import isNumber from 'is-number';
 import {
   escapeRegExp,
-  isValueOn,
 } from './Util';
 
 
@@ -770,13 +769,12 @@ export const getCycleQuery = billrunKey => ({
   ],
 });
 
-export const getRunCycleQuery = (billrunKey, rerun, generatePdf) => ({
+export const getRunCycleQuery = (billrunKey, rerun) => ({
   api: 'billrun',
   action: 'completecycle',
   params: [
     { stamp: billrunKey },
     { rerun },
-    { generate_pdf: generatePdf },
   ],
 });
 
@@ -960,14 +958,12 @@ export const getWorkersQuery = () => ({
 
 export const pushToCycleQueueQuery = (
   billrun_key,
-  generate_pdf,
   include_aids = [],
   exclude_aids = [],
   scheduler = false
 ) => {
   let config = {
     billrun_key,
-    generate_pdf: isValueOn(generate_pdf),
   };
 
   if (include_aids.length > 0) {

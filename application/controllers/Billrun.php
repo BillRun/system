@@ -62,6 +62,12 @@ class BillrunController extends ApiController {
 		}
 		$rerun = $request->get('rerun');
 		$generatedPdf = $request->get('generate_pdf');
+		if (is_null($generatedPdf)) {
+			$generatedPdf = Billrun_Factory::config()
+				->getConfigValue('billrun.generate_pdf', true)
+				? 'true'
+				: 'false';
+		}
 		$currentBillrunKey = Billrun_Billingcycle::getBillrunKeyByTimestamp(null, $invoicingDay);
 		if ($billrunKey >= $currentBillrunKey) {
 			throw new Exception("Can't run billing cycle on active or future cycles");

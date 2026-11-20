@@ -18,16 +18,16 @@ import moment from 'moment';
 import { getConfig } from '../common/Util';
 import { getList } from '@/actions/listActions';
 
-export const runBillingCycle = (billrunKey, rerun = false, generatePdf = true) => (dispatch) => { // eslint-disable-line import/prefer-default-export
+export const runBillingCycle = (billrunKey, rerun = false) => (dispatch) => { // eslint-disable-line import/prefer-default-export
   dispatch(startProgressIndicator());
-  const query = getRunCycleQuery(billrunKey, rerun, generatePdf);
+  const query = getRunCycleQuery(billrunKey, rerun);
   return apiBillRun(query)
     .then(success => dispatch(apiBillRunSuccessHandler(success, 'Cycle started successfully!')))
     .catch(error => dispatch(apiBillRunErrorHandler(error, 'Error running cycle')));
 };
 
 // eslint-disable-next-line max-len
-export const runBillingCycleWithWorkers = (billrunKey, isGeneratePdf = true, include_aids = [], exclude_aids = [], schedule = null) => (dispatch) => { // eslint-disable-line import/prefer-default-export
+export const runBillingCycleWithWorkers = (billrunKey, include_aids = [], exclude_aids = [], schedule = null) => (dispatch) => { // eslint-disable-line import/prefer-default-export
   dispatch(startProgressIndicator());
 
   const apiDateTimeFormat = getConfig('apiDateTimeFormat', '');
@@ -42,7 +42,6 @@ export const runBillingCycleWithWorkers = (billrunKey, isGeneratePdf = true, inc
 
   const query = pushToCycleQueueQuery(
     billrunKey,
-    isGeneratePdf,
     include_aids,
     exclude_aids,
     scheduler

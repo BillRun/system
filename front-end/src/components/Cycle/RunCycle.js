@@ -72,7 +72,6 @@ class RunCycle extends Component {
     autoRefreshStep: 0,
     autoRefreshIterations: 0,
     ChargedAllClicked: false,
-    generatePdf: null,
     showRefreshButton: false,
     showChargeAllButton: false
   }
@@ -177,8 +176,7 @@ class RunCycle extends Component {
   runCycle = (rerun = false) => {
     this.props.dispatch(clearItems('billruns'));
     const { selectedCycle } = this.state;
-    const isGeneratePdf = this.getIsGeneratePdf();
-    this.props.dispatch(runBillingCycle(selectedCycle.get('billrun_key', ''), rerun, isGeneratePdf))
+    this.props.dispatch(runBillingCycle(selectedCycle.get('billrun_key', ''), rerun))
       .then((response) => {
         if (response.status) {
           this.timerRefreshAfterRun = setTimeout(this.reloadCycleData, 1000);
@@ -218,12 +216,6 @@ class RunCycle extends Component {
   }
 
   /** Getters Functions */
-
-  getIsGeneratePdf = () => {
-    const { generatePdf } = this.state;
-    const { cycleAdditionalData } = this.props;
-    return (generatePdf !== null) ? generatePdf : cycleAdditionalData.get('generate_pdf', true);
-  }
 
   getCycleData = (cycleName) => {
     const selectedCycle = Map({ billrun_key: cycleName });
@@ -572,23 +564,17 @@ class RunCycle extends Component {
 
   onPartialRun = (settings) => {
     const { selectedCycle } = this.state;
-    const isGeneratePdf = this.getIsGeneratePdf();
     this.props.dispatch(clearItems('billruns'));
     const include = settings.get('include', []);
     const exclude = settings.get('exclude', []);
     const schedule = settings.get('schedule', null);
-    return this.props.dispatch(runBillingCycleWithWorkers(selectedCycle.get('billrun_key', ''), isGeneratePdf, include, exclude, schedule))
+    return this.props.dispatch(runBillingCycleWithWorkers(selectedCycle.get('billrun_key', ''), include, exclude, schedule))
       .then((response) => {
         if (response.status) {
           this.timerRefreshAfterRun = setTimeout(this.reloadCycleData, 1000);
           this.props.dispatch(getCyclesSchedule());
         }
       });
-  }
-
-  onChangePdfGenerate = (e) => {
-    const { value } = e.target;
-    this.setState(() => ({ generatePdf: value }));
   }
 
   onChargeAll = () => {
@@ -627,9 +613,7 @@ class RunCycle extends Component {
     const billrunKey = selectedCycle.get('billrun_key', '');
     const shouldDisplayBillrunData = List(['running', 'finished', 'confirmed', 'to_rerun']).contains(this.getSelectedCycleStatus());
     const showConfirmAllButton = cycleStatus === 'finished';
-    const showGeneratePdf = ['finished', 'to_run'].includes(cycleStatus);
     const isCycleConfirmed = cycleStatus === 'confirmed';
-    const isGeneratePdf = this.getIsGeneratePdf();
     const startDate = isCycleWithWorkers
       ? moment(cycleAdditionalData.getIn(['entry', 'start_time'], ''))
       : moment(cycleAdditionalData.get('start_date', selectedCycle.get('start_date', '')));
@@ -757,11 +741,6 @@ class RunCycle extends Component {
                   <Col sm={6} lg={6}>
                     <div className="pull-left">
                       <Actions actions={this.getRunCycleActions()} />
-                    </div>
-                    <div className="pull-right mt10">
-                      { showGeneratePdf && (
-                        <Field fieldType="checkbox" value={isGeneratePdf} onChange={this.onChangePdfGenerate} label="Generate PDF invoices" />
-                      )}
                     </div>
                   </Col>
                 </FormGroup>
