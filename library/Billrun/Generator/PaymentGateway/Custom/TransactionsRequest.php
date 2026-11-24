@@ -130,6 +130,10 @@ class Billrun_Generator_PaymentGateway_Custom_TransactionsRequest extends Billru
 		// the file-only fields: workflow status, backup locations and the batch link
 		$this->logFile->updateLogFileField('file_status', Billrun_Util::getFieldVal($this->options['file_status'], Billrun_Util::getFieldVal($this->configByType['file_status'], static::INITIAL_FILE_STATE)));
 		$this->logFile->updateLogFileField('backed_to', $this->backedTo);
+		if (static::$type === 'transactions_request') {
+			$this->logFile->updateLogFileField(static::LINKED_APPROVAL_FILES_FIELD, 0);
+			$this->logFile->updateLogFileField(static::LINKED_REJECTION_FILES_FIELD, 0);
+		}
 		if ($isBatchMember) {
 			$this->logFile->updateLogFileField('batch_id', $this->batchId);
 		}
@@ -152,10 +156,6 @@ class Billrun_Generator_PaymentGateway_Custom_TransactionsRequest extends Billru
 		$logFile->updateLogFileField('parameters_string', $this->parametersString);
 		$this->affects_bills = Billrun_Util::getIn($this->configByType, 'affects_bills', true);
 		$logFile->updateLogFileField('affects_bills', $this->affects_bills);
-		if (static::$type === 'transactions_request') {
-			$this->logFile->updateLogFileField(static::LINKED_APPROVAL_FILES_FIELD, 0);
-			$this->logFile->updateLogFileField(static::LINKED_REJECTION_FILES_FIELD, 0);
-		}
 	}
 
 	protected function buildGeneratorOptions() {
@@ -185,6 +185,7 @@ class Billrun_Generator_PaymentGateway_Custom_TransactionsRequest extends Billru
 		$this->logFile->setStartProcessTime();
 		$this->hasMoreRecords = false;
 		$this->fileEntitiesLoaded = 0;
+		$this->hasPendingPayments = false;
 		Billrun_Factory::log()->log('Parameters are valid for file type ' . $this->configByType['file_type'] . '. Starting to pull entities..', Zend_Log::INFO);
 		$filtersQuery = Billrun_Bill_Payment::buildFilterQuery($this->chargeOptions);
 		$payMode = isset($this->chargeOptions['pay_mode']) ? $this->chargeOptions['pay_mode'] : 'one_payment';
@@ -297,7 +298,13 @@ class Billrun_Generator_PaymentGateway_Custom_TransactionsRequest extends Billru
 					if (!$this->isAccountUpholdConditions($this->payerAccountData, $payerConditions)) {
 						continue;
 					}
+					// the per-file links every payment of this file is created with; bills of a
+					// split run also carry the shared batch_id (file #1's bills get it
+					// retroactively when the run splits)
 					$options = array('collect' => false, 'file_based_charge' => true, 'log_stamp' => $this->generatedLogFileStamp, 'process_time' => new Mongodloid_Date($this->now), 'file' => $this->getFilename());
+					if (!empty($this->batchLogFile)) {
+						$options['batch_id'] = $this->batchId;
+					}
 					if (!Billrun_Util::isEqual($customer['left_to_pay'], 0, Billrun_Bill::precision) && !Billrun_Util::isEqual($customer['left'], 0, Billrun_Bill::precision)) {
 						$message = "Wrong payment! left and left_to_pay fields are both set, Account id: " . $customer['aid'];
 						Billrun_Factory::log($message, Zend_Log::ALERT);
@@ -401,6 +408,7 @@ class Billrun_Generator_PaymentGateway_Custom_TransactionsRequest extends Billru
 		$numberOfRecordsToTreat = count($this->data);
 		$this->file_transactions_counter = $numberOfRecordsToTreat;
 		Billrun_Factory::log()->log('generator entities treated: ' . $numberOfRecordsToTreat, Zend_Log::INFO);
+		$this->logFile->updateLogFileField(static::PENDING_PAYMENTS_FIELD, $this->hasPendingPayments);
 		$this->headers = !empty($header = $this->getHeaderLine()) ? [$header] : [];
 		$this->trailers = !empty($trailer = $this->getTrailerLine()) ? [$trailer] : [];
 	}
@@ -775,6 +783,21 @@ class Billrun_Generator_PaymentGateway_Custom_TransactionsRequest extends Billru
 		return !empty($logEntry['process_time']);
 	}
 
+	/**
+	 * Whether a log entry is the batch/parent log of a multi-file run (BRCD-5456) and not a file.
+	 * Approve / reject, cancel and reversals work per file - they refuse working on a batch log.
+	 *
+	 * @param array|Mongodloid_Entity $logEntry - the log entry
+	 * @return boolean
+	 */
+	public static function isBatchLog($logEntry) {
+		return !empty($logEntry['is_batch_log']);
+	}
+
+	public static function getBatchLogNotAllowedMessage($logStamp) {
+		return "Stamp " . $logStamp . " is a batch of files and not a file - the operation must be requested for each of the batch files";
+	}
+
 	public static function getRequestFileNotCompletedMessage($fileStamp) {
 		return "Transactions request file " . $fileStamp . " generation was not finished";
 	}
@@ -817,6 +840,9 @@ class Billrun_Generator_PaymentGateway_Custom_TransactionsRequest extends Billru
 		$file = Billrun_Factory::db()->logCollection()->setReadPreference('RP_PRIMARY')->query(static::getRequestFileQuery($fileStamp))->cursor()->current();
 		if ($file->isEmpty()) {
 			throw new Exception("Transactions request file " . $fileStamp . " was not found");
+		}
+		if (static::isBatchLog($file)) {
+			throw new Exception(static::getBatchLogNotAllowedMessage($fileStamp));
 		}
 		if (!static::isRequestFileCompleted($file)) {
 			throw new Exception(static::getRequestFileNotCompletedMessage($fileStamp));
