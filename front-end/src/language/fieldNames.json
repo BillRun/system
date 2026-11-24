@@ -280,7 +280,7 @@
     "status_running_files": "Running files",
     "linked_approval_files": "Approval files",
     "linked_rejection_files": "Rejection files",
-    "waiting_for_confirmation": "Pending payments"
+    "waiting_for_confirmation": "Pending payments",
     "batch_id": "Batch ID",
     "is_batch_log": "Is Batch Log?",
     "files_count": "Number of Files",
