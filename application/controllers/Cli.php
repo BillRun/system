@@ -19,6 +19,7 @@ class CliController extends Yaf_Controller_Abstract {
 	 * @var Zend_Console_Getopt 
 	 */
 	protected $options;
+	public $actions;
 
 	public function init() {
 		$forceUser = Billrun_Factory::config()->getConfigValue('cliForceUser', '');
@@ -77,7 +78,8 @@ class CliController extends Yaf_Controller_Abstract {
 				'send_file' => 'Send files to the configured remote directory',
 				'dbinit' => 'Run db initialization and migration',
 				'dbmigrate' => 'Run db migration',
-				'cancel_transactions_request_file' => 'Cancel a transactions request file'			
+				'cancel_transactions_request_file' => 'Cancel a transactions request file',
+				'handle_pending_payments' => 'Approve / reject the pending payments of a transactions request file'
 			);
 
 			$this->options = new Zend_Console_Getopt($input);

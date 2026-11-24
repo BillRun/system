@@ -145,7 +145,7 @@ class Billrun_Calculator_CustomerPricing extends Billrun_Calculator {
 			$this->vatable = $options['calculator']['vatable'];
 		}
 		if (isset($options['calculator']['unlimited_to_balances'])) {
-			$this->unlimited_to_balances = (boolean) ($options['calculator']['unlimited_to_balances']);
+			$this->unlimited_to_balances = (bool) ($options['calculator']['unlimited_to_balances']);
 		}
 		$this->months_limit = Billrun_Factory::config()->getConfigValue('pricing.months_limit', 0);
 		$this->billrun_lower_bound_timestamp = strtotime($this->months_limit . " months ago");
@@ -424,7 +424,7 @@ class Billrun_Calculator_CustomerPricing extends Billrun_Calculator {
 			return false;
 		}
 		foreach ($line['rates'] as $rate) {
-			$arate = Billrun_Rates_Util::getRateByRef($rate['rate']);
+			$arate = Billrun_Rates_Util::getRateByRef($rate['rate'], true);
 			if (is_null($arate) || (!empty($arate['skip_calc']) && in_array(self::$type, $arate['skip_calc']))) {
 				return false;
 			}

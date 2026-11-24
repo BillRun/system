@@ -49,12 +49,12 @@ class CustompaymentgatewayController extends ApiController {
 		if ($res2 = Billrun_Bill_Payment::validateChargeFilters($options['params'])) {
 			return $this->setError("Input validation didn't pass for system params - " . $res2);
 		}
-		$cmd = 'php ' . APPLICATION_PATH . '/public/index.php ' . Billrun_Util::getCmdEnvParams() . ' --generate --type ' . $options['cpg_type'] . ' payment_gateway=' . $options['gateway_name'] . ' file_type=' . $options['file_type'];
+		$cmd = 'php ' . APPLICATION_PATH . '/public/index.php ' . Billrun_Util::getCmdEnvParams() . ' --generate --type ' . $options['cpg_type'] . ' payment_gateway=' . escapeshellarg($options['gateway_name']) . ' file_type=' . escapeshellarg($options['file_type']);
 		if (!is_null($options['pay_mode'])) {
-			$cmd .= " pay_mode=" . $options['pay_mode'];
+			$cmd .= ' pay_mode=' . escapeshellarg($options['pay_mode']);
 		}
 		foreach ($options['params'] as $name => $value) {
-			$cmd .= " " . $name . "=" . (is_array($value) ? implode(",", $value) : $value);
+			$cmd .= ' ' . $name . '=' . escapeshellarg(is_array($value) ? implode(",", $value) : $value);
 		}
 		try {
 			$success = Billrun_Util::forkProcessCli($cmd);
@@ -79,8 +79,16 @@ class CustompaymentgatewayController extends ApiController {
 		$options['log_stamp']     = $request->get('log_stamp');
 		$options['original_txid'] = $request->get('original_txid');
 
-		if (empty($options['log_stamp'])) {
-			return $this->setError("Missing mandatory log_stamp parameter");
+		try {
+			Billrun_Generator_PaymentGateway_Custom_Reversals::validateReversalsRequest($options['log_stamp']);
+		} catch (Exception $ex) {
+			return $this->setError("Cannot reverse file " . $options['log_stamp'] . ": " . $ex->getMessage());
+		}
+		// needed for the API status - the API only dispatches the request, so it reports a busy file right away
+		// instead of returning success for a run that will fail on the lock (the lock itself is taken in Reversals::load)
+		$fileLock = new Billrun_Generator_PaymentGateway_Custom_TransactionsRequestFileOperationsLock($options['log_stamp']);
+		if ($fileLock->isLocked()) {
+			return $this->setError($fileLock->getLockedMessage());
 		}
 
 		// params / parameters are not supported for reversals yet - log a notice and ignore.
@@ -92,6 +100,13 @@ class CustompaymentgatewayController extends ApiController {
 
 		if (($res1 = $this->validateOptions($options)) !== true) {
 			return $this->setError("Input validation didn't pass for custom params - " . $res1);
+		}
+
+		// report "no cancellable bills" / a non reversible original_txid right away (the run loads the bills again under the file lock)
+		try {
+			Billrun_Generator_PaymentGateway_Custom_Reversals::validateReversibleBills($options['gateway_name'], $options['log_stamp'], $options['original_txid']);
+		} catch (Exception $ex) {
+			return $this->setError("Cannot reverse file " . $options['log_stamp'] . ": " . $ex->getMessage());
 		}
 
 		try {
@@ -136,51 +151,12 @@ class CustompaymentgatewayController extends ApiController {
 		$logStamp      = $request->get('log_stamp');
 		$paymentGateway = $request->get('payment_gateway');
 
-		if (empty($logStamp)) {
-			return $this->setError('Missing log_stamp parameter');
+		try {
+			$logEntry = Billrun_Canceller_TransactionsRequestFile::validateCancellationRequest($logStamp, $paymentGateway);
+		} catch (Exception $ex) {
+			return $this->setError($ex->getMessage());
 		}
-		if (empty($paymentGateway)) {
-			return $this->setError('Missing payment_gateway parameter');
-		}
-
-		$log      = Billrun_Factory::db()->logCollection();
-		// current() returns an empty entity (never null) when there is no match,
-		// so test the raw data rather than the entity object
-		$logEntry = $log->query(['stamp' => $logStamp, 'type' => 'custom_payment_gateway'])->cursor()->current()->getRawData();
-
-		if (empty($logEntry)) {
-			return $this->setError("Log entry not found for stamp: {$logStamp}");
-		}
-		if (empty($logEntry['affects_bills'])) {
-			return $this->setError("File cancellation is only supported for files with affects_bills = true");
-		}
-		$fileGateway = $logEntry['payment_gateway'] ?? '';
-		if ($paymentGateway !== $fileGateway) {
-			return $this->setError("payment_gateway '{$paymentGateway}' does not match the file's payment gateway '{$fileGateway}'");
-		}
-
-		$currentStatus = $logEntry['cancellation_status'] ?? '';
-		//WHAT ABOUT ASSUME_APPROVED_FILE_STATE??
-		if ($currentStatus === Billrun_Generator_PaymentGateway_Custom_TransactionsRequest::CANCELLED_FILE_STATE) {
-			return $this->setError('File is already cancelled');
-		}
-		if ($currentStatus === Billrun_Generator_PaymentGateway_Custom_TransactionsRequest::CANCELLATION_IN_PROGRESS_FILE_STATE) {
-			return $this->setError('File cancellation is already in progress');
-		}
-
-		// Check the bills themselves rather than counters on the log entry:
-		// confirmation_time is only stamped by response processing (assume_approved
-		// bills lack it), rejected is only set when the bank rejected the transaction
-		$bankProcessedBill = Billrun_Factory::db()->billsCollection()->query([
-			'log_stamp' => $logStamp,
-			'$or' => [
-				['confirmation_time' => ['$exists' => true]],
-				['rejected' => true],
-			],
-		])->cursor()->limit(1)->count();
-		if ($bankProcessedBill > 0) {
-			return $this->setError("Cannot cancel file {$logStamp}: transactions were already approved or rejected by the bank");
-		}
+		$log = Billrun_Factory::db()->logCollection();
 
 		// Guarded update — a concurrent cancel request that passed the checks above
 		// must not spawn a second job for the same file
@@ -268,6 +244,70 @@ class CustompaymentgatewayController extends ApiController {
 		}
 	}
 
+	/**
+	 * Approve all the pending payments of a transactions request file
+	 * params: log_stamp - the transactions request file's stamp
+	 */
+	public function approvePendingPaymentsAction() {
+		$this->handlePendingPayments(Billrun_Generator_PaymentGateway_Custom_TransactionsRequest::APPROVE_PENDING_PAYMENTS);
+	}
+
+	/**
+	 * Reject all the pending payments of a transactions request file
+	 * params: log_stamp - the transactions request file's stamp
+	 */
+	public function rejectPendingPaymentsAction() {
+		$this->handlePendingPayments(Billrun_Generator_PaymentGateway_Custom_TransactionsRequest::REJECT_PENDING_PAYMENTS);
+	}
+
+	/**
+	 * Validate the request and run it asynchronously - by the jobs worker when enabled, otherwise by a forked CLI process
+	 */
+	protected function handlePendingPayments($operation) {
+		$this->allowed();
+		$request = $this->getRequest();
+		Billrun_Factory::log()->log('Custom payment gateway ' . $operation . ' pending payments API call with params: ' . print_r($request->getRequest(), 1), Zend_Log::INFO);
+		$logStamp = $request->get('log_stamp');
+		try {
+			Billrun_Generator_PaymentGateway_Custom_TransactionsRequest::validatePendingPaymentsRequest($logStamp, $operation);
+		} catch (Exception $ex) {
+			return $this->setError('Error: ' . $ex->getMessage());
+		}
+		$username = Billrun_Factory::user() ? Billrun_Factory::user()->getUsername() : null;
+		// setError throws, so keep it out of the try block
+		$dispatchError = null;
+		try {
+			if (Billrun_Jobsmanager::getInstance()->isWorkerEnabled()) {
+				$jobConfig = [
+					'log_stamp' => $logStamp,
+					'operation' => $operation,
+					'created_by' => $username,
+				];
+				if (Billrun_Jobsmanager::getInstance()->push('HandlePendingPayments', $jobConfig) === false) {
+					$dispatchError = 'Error: ' . Billrun_Jobsmanager::getInstance()->getLastError();
+				}
+			} else {
+				$cmd = 'php ' . APPLICATION_PATH . '/public/index.php ' . Billrun_Util::getCmdEnvParams()
+					. ' --handle_pending_payments log_stamp=' . escapeshellarg($logStamp)
+					. ' operation=' . escapeshellarg($operation);
+				if (!empty($username)) {
+					$cmd .= ' created_by=' . escapeshellarg($username);
+				}
+				if (!Billrun_Util::forkProcessCli($cmd)) {
+					$dispatchError = 'Error: failed to spawn the pending payments process';
+				}
+			}
+		} catch (Throwable $th) {
+			Billrun_Factory::log($th->getTraceAsString(), Zend_Log::ERR);
+			$dispatchError = 'Error: failed to dispatch the pending payments process - ' . $th->getMessage();
+		}
+		if (!is_null($dispatchError)) {
+			return $this->setError($dispatchError);
+		}
+		Billrun_Factory::log("Pending payments " . $operation . " initiated for transactions_request file " . $logStamp, Zend_Log::INFO);
+		$this->setSuccess(['status' => 'initiated'], ['log_stamp' => $logStamp, 'operation' => $operation]);
+	}
+
 	protected function getPermissionLevel() {
 		return Billrun_Traits_Api_IUserPermissions::PERMISSION_WRITE;
 	}
@@ -282,15 +322,24 @@ class CustompaymentgatewayController extends ApiController {
 		if (empty($paymentsGatewaysConfig)) {
 			return "Payment gateways configuration is empty";
 		} else {
-			$gatewaysOptions = array_column($paymentsGatewaysConfig, 'name');
-			if (!in_array($options['gateway_name'], $gatewaysOptions)) {
+			$gatewayConfig = current(array_filter($paymentsGatewaysConfig, function ($gateway) use ($options) {
+				return isset($gateway['name']) && $gateway['name'] === $options['gateway_name'];
+			}));
+			if (empty($gatewayConfig)) {
 				return "gateway_name parameter's value isn't valid";
+			}
+			$fileTypes = array_column($gatewayConfig[$options['cpg_type']] ?? [], 'file_type');
+			if (!in_array($options['file_type'], $fileTypes, true)) {
+				return "file_type parameter's value isn't valid";
 			}
 		}
 		if (!empty($options['params'])) {
 			$email_reg = "/^([a-z0-9\+_\-]+)(\.[a-z0-9\+_\-]+)*@([a-z0-9\-]+\.)+[a-z]{2,6}$/ix";
 			$general_reg = "/^[\w\d_-]+$/";
 			foreach ($options['params'] as $name => $value) {
+				if (!preg_match('/^\w+$/D', $name)) {
+					return $name;
+				}
 				if (!in_array($name, $validation_excluded_params)) {
 					if (preg_match($email_reg, $value)) {
 						continue;

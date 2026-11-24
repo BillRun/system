@@ -189,7 +189,7 @@ class Billrun_PaymentManager {
 			return $this->handleError("Unknown {$prePayment->getDisplayType($billType)}/s for account {$prePayment->getAid()}");
 		}
 
-		if (($prePayment->getAmount() - array_sum($billsToHandle)) <= -Billrun_Bill::precision) {
+		if (($prePayment->getAmount() - array_sum(array_column($billsToHandle, 'amount'))) <=-Billrun_Bill::precision) {
 			return $this->handleError("{$prePayment->getAid()}: Total to pay is less than the subtotals");
 		}
 		Billrun_Factory::log("Found " . count($relatedBills) . " related bills", Zend_Log::DEBUG);
@@ -328,7 +328,7 @@ class Billrun_PaymentManager {
 	protected function getResponsesFromGateways($postPayments) {
 		$responses = [];
 		foreach ($postPayments as $postPayment) {
-			$responses[$postPayment->getTransactionId()] = $postPayment->getPgResponse();
+			$responses[$postPayment->getTransactionId() ?? ''] = $postPayment->getPgResponse();
 		}
 
 		return $responses;

@@ -10,11 +10,12 @@
  * Canceller for transactions_request files.
  * Asynchronous worker — resumes from where it stopped if restarted after a failure.
  *
- * Business validation (affects_bills, cancellation status, bank response counts) is the
- * responsibility of the cancel API (CustompaymentgatewayController::cancelTransactionsRequestFileAction),
- * which marks the file CANCELLATION_IN_PROGRESS before spawning this worker via the
- * jobs manager or the CLI command. run() refuses files not carrying that mark, so the
- * worker cannot be launched directly from the CLI on a file the API didn't validate.
+ * Business validation (affects_bills, completed, payment gateway, bank responses) is validateCancellation,
+ * run by the cancel API (CustompaymentgatewayController::cancelTransactionsRequestFileAction) and again
+ * by run() under the file lock. The API also checks the cancellation status and marks the file
+ * CANCELLATION_IN_PROGRESS before spawning this worker via the jobs manager or the CLI command.
+ * run() refuses files not carrying that mark, so the worker cannot be launched directly from the
+ * CLI on a file the API didn't validate.
  *
  * @package  Canceller
  * @since    5.16
@@ -61,7 +62,15 @@ class Billrun_Canceller_TransactionsRequestFile {
 
 		Billrun_Factory::log("Starting cancellation for transactions_request file: {$this->logStamp}", Zend_Log::INFO);
 
+		// no approve / reject / reversals on the same file meanwhile
+		$fileLock = new Billrun_Generator_PaymentGateway_Custom_TransactionsRequestFileOperationsLock($this->logStamp);
+		$locked = false;
 		try {
+			if (!($locked = $fileLock->lock())) {
+				throw new Exception($fileLock->getLockedMessage());
+			}
+			// again under the lock (and when the worker is run from the CLI) - the bills might have changed since the API checked them
+			static::validateCancellation($logEntry, $this->paymentGateway);
 			$this->deleteRemote();
 			$this->cancelTransactions();
 			$this->markTransactionsRequestCancelled();
@@ -69,9 +78,94 @@ class Billrun_Canceller_TransactionsRequestFile {
 			$this->handleError($th);
 		} catch (Exception $ex) {
 			$this->handleError($ex);
+		} finally {
+			if ($locked && !$fileLock->release()) {
+				Billrun_Factory::log("Problem in releasing the lock of transactions request file {$this->logStamp}", Zend_Log::ALERT);
+			}
 		}
 
 		Billrun_Factory::log("Cancellation complete for transactions_request file: {$this->logStamp}", Zend_Log::INFO);
+	}
+
+	/**
+	 * Validate a request to cancel a transactions request file, before dispatching it (API):
+	 * the request's params, the file (validateCancellation - checked again by the run under the file lock),
+	 * its cancellation status and its lock.
+	 *
+	 * @param string $logStamp - the transactions request file's log stamp
+	 * @param string $paymentGateway - the payment gateway the cancellation is requested for
+	 * @return array the file's log entry
+	 * @throws Exception with the reason the request cannot be handled
+	 */
+	public static function validateCancellationRequest($logStamp, $paymentGateway) {
+		if (empty($logStamp)) {
+			throw new Exception('Missing log_stamp parameter');
+		}
+		if (empty($paymentGateway)) {
+			throw new Exception('Missing payment_gateway parameter');
+		}
+		// current() returns an empty entity (never null) when there is no match,
+		// so test the raw data rather than the entity object
+		$logEntry = Billrun_Factory::db()->logCollection()->query(['stamp' => $logStamp, 'type' => 'custom_payment_gateway'])->cursor()->current()->getRawData();
+		if (empty($logEntry)) {
+			throw new Exception("Log entry not found for stamp: {$logStamp}");
+		}
+		try {
+			static::validateCancellation($logEntry, $paymentGateway);
+		} catch (Exception $ex) {
+			throw new Exception("Cannot cancel file {$logStamp}: " . $ex->getMessage());
+		}
+		$currentStatus = $logEntry['cancellation_status'] ?? '';
+		//WHAT ABOUT ASSUME_APPROVED_FILE_STATE??
+		if ($currentStatus === Billrun_Generator_PaymentGateway_Custom_TransactionsRequest::CANCELLED_FILE_STATE) {
+			throw new Exception('File is already cancelled');
+		}
+		if ($currentStatus === Billrun_Generator_PaymentGateway_Custom_TransactionsRequest::CANCELLATION_IN_PROGRESS_FILE_STATE) {
+			throw new Exception('File cancellation is already in progress');
+		}
+		// needed for the API status - the API only dispatches the request, so it reports a busy file right away
+		// instead of returning success for a run that will fail on the lock (the lock itself is taken in run)
+		$fileLock = new Billrun_Generator_PaymentGateway_Custom_TransactionsRequestFileOperationsLock($logStamp);
+		if ($fileLock->isLocked()) {
+			throw new Exception($fileLock->getLockedMessage());
+		}
+		return $logEntry;
+	}
+
+	/**
+	 * Validate that a transactions request file can be cancelled.
+	 * Used both before dispatching the request (API) and when running it (CLI / worker, under the file lock).
+	 * The cancellation status itself is checked by each of them (the run expects it to be in progress).
+	 *
+	 * @param array $logEntry - the transactions request file's log entry
+	 * @param string $paymentGateway - the payment gateway the cancellation was requested for
+	 * @throws Exception with the reason the file cannot be cancelled
+	 */
+	public static function validateCancellation($logEntry, $paymentGateway) {
+		$logStamp = $logEntry['stamp'] ?? '';
+		if (empty($logEntry['affects_bills'])) {
+			throw new Exception("File cancellation is only supported for files with affects_bills = true");
+		}
+		if (!Billrun_Generator_PaymentGateway_Custom_TransactionsRequest::isRequestFileCompleted($logEntry)) {
+			throw new Exception(Billrun_Generator_PaymentGateway_Custom_TransactionsRequest::getRequestFileNotCompletedMessage($logStamp));
+		}
+		$fileGateway = $logEntry['payment_gateway'] ?? '';
+		if ($paymentGateway !== $fileGateway) {
+			throw new Exception("payment_gateway '{$paymentGateway}' does not match the file's payment gateway '{$fileGateway}'");
+		}
+		// Check the bills themselves rather than counters on the log entry:
+		// confirmation_time is only stamped by response processing (assume_approved
+		// bills lack it), rejected is only set when the bank rejected the transaction
+		$bankProcessedBill = Billrun_Factory::db()->billsCollection()->query([
+			'log_stamp' => $logStamp,
+			'$or' => [
+				['confirmation_time' => ['$exists' => true]],
+				['rejected' => true],
+			],
+		])->cursor()->limit(1)->count();
+		if ($bankProcessedBill > 0) {
+			throw new Exception("transactions were already approved or rejected by the bank");
+		}
 	}
 
 	protected function handleError($ex){
@@ -149,6 +243,7 @@ class Billrun_Canceller_TransactionsRequestFile {
 		$cancelledCount      = 0;
 		$nonCancellable      = [];
 		$repairCancellations = [];
+		$paymentManager      = Billrun_PaymentManager::getInstance();
 
 		try {
 			foreach ($payments as $rawPayment) {
@@ -172,8 +267,27 @@ class Billrun_Canceller_TransactionsRequestFile {
 					$repairCancellations[] = $payment->getCancellationPayment();
 					continue;
 				}
-				$payment->cancel();
-				$cancelledCount++;
+				// same account lock as charging / CPF generation / reversals, so the account's bills are not changed by both at once.
+				// A busy account fails the step - the already cancelled payments are counted and a re-run resumes from here
+				$accountLock = ['action' => 'charge_account', 'aid' => $payment->getAid()];
+				if (!$paymentManager->lockPaymentAction($accountLock)) {
+					throw new Exception("Charging is already running for account {$accountLock['aid']} (transaction {$payment->getId()}) - retry the cancellation later");
+				}
+				try {
+					// reload the payment under the account lock - it might have been changed meanwhile
+					$payment = Billrun_Bill_Payment::getInstanceByid($payment->getId(), 'RP_PRIMARY');
+					if (is_null($payment) || $payment->isRejected() || $payment->isCancelled()) {
+						Billrun_Factory::log("Transaction " . $rawPayment['txid'] . " is no longer cancellable. Skipping.", Zend_Log::DEBUG);
+						$nonCancellable[] = $rawPayment['txid'];
+						continue;
+					}
+					$payment->cancel();
+					$cancelledCount++;
+				} finally {
+					if (!$paymentManager->releasePaymentAction($accountLock)) {
+						Billrun_Factory::log("Problem in releasing operation charge_account for account {$accountLock['aid']} in file {$this->logStamp} cancellation", Zend_Log::ALERT);
+					}
+				}
 			}
 
 			if (!empty($repairCancellations)) {
@@ -224,6 +338,7 @@ class Billrun_Canceller_TransactionsRequestFile {
 		if (is_array($result) && (empty($result['ok']) || $result['n'] != 1)) {
 			Billrun_Factory::log("Failed to mark file {$this->logStamp} as cancelled: " . print_r($result, true), Zend_Log::ALERT);
 		}
+		Billrun_Generator_PaymentGateway_Custom_TransactionsRequest::refreshPendingPaymentsFlag($this->logStamp);
 		$this->logEntry = null;
 		Billrun_Factory::log("Finished step mark_cancelled for file {$this->logStamp}", Zend_Log::DEBUG);
 	}

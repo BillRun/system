@@ -22,6 +22,11 @@ class Billrun_Generator_PaymentGateway_Custom_TransactionsRequest extends Billru
 	const CANCELLATION_IN_PROGRESS_FILE_STATE = "cancellation_in_progress";
 	const CANCELLATION_FAILED_FILE_STATE = "cancellation_failed";
 	const CANCELLED_FILE_STATE = "cancelled";
+	const LINKED_APPROVAL_FILES_FIELD = 'linked_approval_files';
+	const LINKED_REJECTION_FILES_FIELD = 'linked_rejection_files';
+	const PENDING_PAYMENTS_FIELD = 'waiting_for_confirmation';
+	const APPROVE_PENDING_PAYMENTS = 'approve';
+	const REJECT_PENDING_PAYMENTS = 'reject';
 	use Billrun_Traits_ConditionsCheck;
 	
 	protected static $type = 'transactions_request';
@@ -39,8 +44,20 @@ class Billrun_Generator_PaymentGateway_Custom_TransactionsRequest extends Billru
 	protected $backedTo = [];
 	protected $locked_aid_bills_to_recharge = [];
 	protected $locked_aids_to_recharge = [];
+	public $customers;
 	protected $defaultLocalDir;
 	protected $parametersString = '';
+	protected $hasPendingPayments = false;
+	/**
+	 * BRCD-785: aid => the aid whose payment details pay its bills. Resolved once per generated file.
+	 * @var array
+	 */
+	protected $payerAidByAid = array();
+	/**
+	 * BRCD-785: raw account data of the payer of the bill currently being processed.
+	 * @var array
+	 */
+	protected $payerAccountData = null;
 	/**
 	 * Multi-file (batch) continuation state: the keyset cursor of the bills
 	 * aggregate, and the entities that were already pulled but not treated when
@@ -49,7 +66,6 @@ class Billrun_Generator_PaymentGateway_Custom_TransactionsRequest extends Billru
 	protected $afterGroupCursor = null;
 	protected $pendingCustomers = [];
 	const GENERATOR_MAX_RECORDS_PER_BATCH = 50000;
-
 
 	public function __construct($options) {
 		parent::__construct($options);
@@ -136,6 +152,10 @@ class Billrun_Generator_PaymentGateway_Custom_TransactionsRequest extends Billru
 		$logFile->updateLogFileField('parameters_string', $this->parametersString);
 		$this->affects_bills = Billrun_Util::getIn($this->configByType, 'affects_bills', true);
 		$logFile->updateLogFileField('affects_bills', $this->affects_bills);
+		if (static::$type === 'transactions_request') {
+			$this->logFile->updateLogFileField(static::LINKED_APPROVAL_FILES_FIELD, 0);
+			$this->logFile->updateLogFileField(static::LINKED_REJECTION_FILES_FIELD, 0);
+		}
 	}
 
 	protected function buildGeneratorOptions() {
@@ -182,13 +202,6 @@ class Billrun_Generator_PaymentGateway_Custom_TransactionsRequest extends Billru
 		$mayHaveMoreEntitiesInDb = false;
 		$maxRecordsReached = false;
 		$this->data = array();
-		// the per-file links every payment of this file is created with; bills of a
-		// split run also carry the shared batch_id (file #1's bills get it
-		// retroactively when the run splits)
-		$options = array('collect' => false, 'file_based_charge' => true, 'log_stamp' => $this->generatedLogFileStamp, 'process_time' => new Mongodloid_Date($this->now), 'file' => $this->getFilename());
-		if (!empty($this->batchLogFile)) {
-			$options['batch_id'] = $this->batchId;
-		}
 		do{
 			$customersAidsPerTransaction = [];
 			$consumedPendingCustomers = false;
@@ -223,11 +236,13 @@ class Billrun_Generator_PaymentGateway_Custom_TransactionsRequest extends Billru
 			$accountsInArray = [];
 			$account = Billrun_Factory::account();
 			$accounts = $account->loadAccountsByAidsWithBatches($customersAids);
+			$accountsInArray = array();
 			if (is_array($accounts)) {
 				foreach ($accounts as $account) {
 					$accountsInArray[$account['aid']] = $account;
 				}
 			}
+			$this->resolvePayerAccounts($accountsInArray);
 		    Billrun_Factory::dispatcher()->trigger('beforeGeneratingCustomPaymentGatewayFile', array(static::$type, $this->configByType['file_type'], $this->options, &$this->customers, $accountsInArray));
 			Billrun_Factory::log()->log("Processing the pulled entities..", Zend_Log::DEBUG);
 			$this->setFileMandatoryFields();
@@ -243,6 +258,7 @@ class Billrun_Generator_PaymentGateway_Custom_TransactionsRequest extends Billru
 				Billrun_Factory::log()->log("Starting transactions request file charging loop number " . $loop_counter . " with " . count($current_loop_bills) . " bills", Zend_Log::DEBUG);
 				foreach ($current_loop_bills as $billIndex => $customer) {
 					$this->aid_to_lock = null;
+					$this->payerAccountData = null;
 					if (!is_null($maxRecords) && count($this->data) == $maxRecords) {
 						Billrun_Factory::log()->log("Reached max records limit of " . $maxRecords . " for file type " . $this->configByType['file_type'] . ". Stopping the charging loop", Zend_Log::INFO);
 						$maxRecordsReached = true;
@@ -256,11 +272,14 @@ class Billrun_Generator_PaymentGateway_Custom_TransactionsRequest extends Billru
 					$paymentParams = array();
 					if (isset($accountsInArray[$customer['aid']])) {
 						$account = $accountsInArray[$customer['aid']];
-						$mandatory_fields_res = $this->validateMandatoryFieldsExistence($account, 'account');
-						if (!empty($mandatory_fields_res)) {
-							$message = implode(",", $mandatory_fields_res) . " fields are missing for account with aid: " . $customer['aid'] . ". No payment was created. Skipping this account..";
-							Billrun_Factory::log($message, Zend_Log::ALERT);
-							$this->logFile->updateLogFileField('errors', $message);
+						// BRCD-785: the account paying this bill - itself, or its nearest is_payer ancestor
+						$payerAid = isset($this->payerAidByAid[$customer['aid']]) ? $this->payerAidByAid[$customer['aid']] : $customer['aid'];
+						$payerAccount = isset($accountsInArray[$payerAid]) ? $accountsInArray[$payerAid] : $account;
+						$this->payerAccountData = $payerAccount->getRawData();
+						if (!$this->handleMandatoryFields($account, 'account', "account with aid: " . $customer['aid'])) {
+							continue;
+						}
+						if (!$this->handleMandatoryFields($payerAccount, 'payer', "payer account with aid: " . $payerAid . ", paying for account with aid: " . $customer['aid'])) {
 							continue;
 						}
 					} else {
@@ -273,6 +292,12 @@ class Billrun_Generator_PaymentGateway_Custom_TransactionsRequest extends Billru
 					if (!$this->isAccountUpholdConditions($account->getRawData(), $accountConditions)) {
 						continue;
 					}
+					// BRCD-785: conditions on the account paying the bill
+					$payerConditions = !empty($this->generatorFilters) && isset($this->generatorFilters['payers']) ? $this->generatorFilters['payers'] : array();
+					if (!$this->isAccountUpholdConditions($this->payerAccountData, $payerConditions)) {
+						continue;
+					}
+					$options = array('collect' => false, 'file_based_charge' => true, 'log_stamp' => $this->generatedLogFileStamp, 'process_time' => new Mongodloid_Date($this->now), 'file' => $this->getFilename());
 					if (!Billrun_Util::isEqual($customer['left_to_pay'], 0, Billrun_Bill::precision) && !Billrun_Util::isEqual($customer['left'], 0, Billrun_Bill::precision)) {
 						$message = "Wrong payment! left and left_to_pay fields are both set, Account id: " . $customer['aid'];
 						Billrun_Factory::log($message, Zend_Log::ALERT);
@@ -325,12 +350,8 @@ class Billrun_Generator_PaymentGateway_Custom_TransactionsRequest extends Billru
 						$currentPayment->setExtraFields([static::ASSUME_APPROVED_FILE_STATE => true]);
 					}
 					$params = is_array($currentPayment)? $currentPayment : $currentPayment->getRawData();
-					if (isset($account['payment_gateway']['active']['card_token'])) {
-						$params['card_token'] = $account['payment_gateway']['active']['card_token'];
-					}
-					if (isset($account['payment_gateway']['active']['card_expiration'])) {
-						$params['card_expiration'] = $account['payment_gateway']['active']['card_expiration'];
-					}
+					$params = array_merge($params, $this->getPaymentDetailsFields());
+					$params['payer_aid'] = $payerAid;
 					if (!empty($this->validateMandatoryFieldsExistence($params, 'payment_request'))) {
 						$message = "One or more of the file's mandatory fields is missing for the payment request that was created for aid: " . $customer['aid'] . ". The payment was created anyway.";
 						Billrun_Factory::log($message, Zend_Log::WARN);
@@ -340,10 +361,14 @@ class Billrun_Generator_PaymentGateway_Custom_TransactionsRequest extends Billru
 					$mergeToExistingArrayFields = ['cpg_name', 'cpg_type', 'cpg_file_type'];
 					Billrun_Factory::dispatcher()->trigger('beforeGettingRequestFilePaymentDataLine', array(static::$type, $currentPayment, &$params, &$extraFields, &$mergeToExistingArrayFields, $account, $this));
 					$params['_account'] = is_array($account) ? $account : $account->getRawData();
+					if (!empty($this->payerAccountData)) {
+						$params['_payer_account'] = $this->payerAccountData;
+					}
 					$line = $this->getDataLine($params);
 					if ($this->affects_bills) {
 					$currentPayment->setExtraFields(array_merge_recursive($extraFields, ['pg_request' => $this->billSavedFields]), $mergeToExistingArrayFields);
 					$currentPayment->save();
+					$this->hasPendingPayments = $this->hasPendingPayments || $currentPayment->isWaiting();
 					}
 					if (!empty($line)) {
 						$this->data[] = $line;
@@ -426,6 +451,14 @@ class Billrun_Generator_PaymentGateway_Custom_TransactionsRequest extends Billru
 	 */
 	public function setFileStatus($newStatus) {
 		$this->logFile->updateLogFileField('file_status',$newStatus);
+	}
+
+	public function getGeneratorFilters() {
+		return $this->generatorFilters;
+	}
+
+	public function setGeneratorFilters($generatorFilters) {
+		$this->generatorFilters = $generatorFilters;
 	}
 	protected function isGatewayActive($account) {
 		return $account['payment_gateway']['active']['name'] == $this->gatewayName;
@@ -544,14 +577,73 @@ class Billrun_Generator_PaymentGateway_Custom_TransactionsRequest extends Billru
 				'cpg_file_type' => [!empty($this->options['file_type']) ? $this->options['file_type'] : ""]
 			];
         }
+	/**
+	 * Validate the file's mandatory fields on an account, logging the missing ones.
+	 *
+	 * @param Mongodloid_Entity $account the account to validate
+	 * @param string $entity the linked entity the mandatory fields were configured under
+	 * @param string $subject how the account is named in the error message
+	 * @return bool false when a mandatory field is missing and the bill should be skipped
+	 */
+	protected function handleMandatoryFields($account, $entity, $subject) {
+		$mandatory_fields_res = $this->validateMandatoryFieldsExistence($account, $entity);
+		if (empty($mandatory_fields_res)) {
+			return true;
+		}
+		$message = implode(",", $mandatory_fields_res) . " fields are missing for " . $subject . ". No payment was created. Skipping this account..";
+		Billrun_Factory::log($message, Zend_Log::ALERT);
+		$this->logFile->updateLogFileField('errors', $message);
+		return false;
+		}
+
+	/**
+	 * BRCD-785: resolve which account pays each loaded account's bills, loading the payers that have no bills.
+	 *
+	 * @param array $accountsInArray aid => account entity, by reference
+	 */
+	protected function resolvePayerAccounts(&$accountsInArray) {
+		$this->payerAidByAid = array();
+		if (!Billrun_Cycle_Hierarchy::isInUse()) {
+			return;
+		}
+		$missingPayers = array();
+		foreach (array_keys($accountsInArray) as $aid) {
+			$payerAid = Billrun_Account::getPayerAid($aid);
+			$this->payerAidByAid[$aid] = $payerAid;
+			if (!isset($accountsInArray[$payerAid])) {
+				$missingPayers[$payerAid] = true;
+			}
+		}
+		if (empty($missingPayers)) {
+			return;
+		}
+		$payers = Billrun_Factory::account()->loadAccountsForQuery(array('aid' => array('$in' => array_keys($missingPayers))));
+		foreach ((is_array($payers) ? $payers : array()) as $payerAccount) {
+			$accountsInArray[$payerAccount['aid']] = $payerAccount;
+		}
+	}
+
+	/**
+	 * BRCD-785: the payment details the request is built with, taken from the account paying the bill.
+	 *
+	 * @return array
+	 */
+	protected function getPaymentDetailsFields() {
+		$fields = array();
+		foreach (array('card_token', 'card_expiration') as $fieldName) {
+			$value = Billrun_Util::getIn($this->payerAccountData, array('payment_gateway', 'active', $fieldName));
+			if (!is_null($value)) {
+				$fields[$fieldName] = $value;
+			}
+		}
+		return $fields;
+	}
+
 	public function handlePayment($account, $paymentParams, $customer, $options) {
-		$res_params = ['amount' => $paymentParams['amount'], 'aid' => $paymentParams['aid']];
-		if (isset($account['payment_gateway']['active']['card_token'])) {
-			$res_params['card_token'] = $account['payment_gateway']['active']['card_token'];
-		}
-		if (isset($account['payment_gateway']['active']['card_expiration'])) {
-			$res_params['card_expiration'] = $account['payment_gateway']['active']['card_expiration'];
-		}
+		$res_params = array_merge(
+			['amount' => $paymentParams['amount'], 'aid' => $paymentParams['aid']],
+			$this->getPaymentDetailsFields()
+		);
 		if ($this->affects_bills) {
 			try {
 				$options['account'] = $account->getRawData();
@@ -595,6 +687,11 @@ class Billrun_Generator_PaymentGateway_Custom_TransactionsRequest extends Billru
 				$this->logFile->updateLogFileField('warnings', $message);
 			}
 			$extraFields = array_merge_recursive($this->getCustomPaymentGatewayFields(), ['pg_request' => $this->billSavedFields]);
+			// BRCD-785: record which account's payment details paid this bill
+			$payerAid = Billrun_Util::getIn($this->payerAccountData, 'aid');
+			if (!is_null($payerAid)) {
+				$extraFields['payer_aid'] = $payerAid;
+			}
 			$currentPayment->setExtraFields($extraFields, ['cpg_name', 'cpg_type', 'cpg_file_type']);
 			Billrun_Factory::dispatcher()->trigger('beforeSavingRequestFilePayment', array(static::$type, &$currentPayment, &$res_params, $account, $this));
 			$currentPayment->save();
@@ -604,4 +701,222 @@ class Billrun_Generator_PaymentGateway_Custom_TransactionsRequest extends Billru
 			return $res_params;
 		}
         }
+
+	/**
+	 * Query of the payments generated by a transactions request file that are still waiting for confirmation
+	 *
+	 * @param string $fileStamp - the transactions request file's log stamp
+	 * @return array
+	 */
+	public static function getPendingPaymentsQuery($fileStamp) {
+		return array_merge(Billrun_Bill::getNotRejectedOrCancelledQuery(), [
+			'log_stamp' => $fileStamp,
+			'waiting_for_confirmation' => true,
+		]);
+	}
+
+	/**
+	 * Whether a transactions request file still has at least one payment waiting for confirmation (stops at the first one found)
+	 */
+	public static function pendingPaymentExists($fileStamp) {
+		return Billrun_Factory::db()->billsCollection()->setReadPreference('RP_PRIMARY')->query(static::getPendingPaymentsQuery($fileStamp))->cursor()->limit(1)->count() > 0;
+	}
+
+	/**
+	 * Mark whether a transactions request file still has payments waiting for confirmation
+	 *
+	 * @param string $fileStamp - the transactions request file's log stamp
+	 * @return boolean true if the file still has pending payments
+	 */
+	public static function refreshPendingPaymentsFlag($fileStamp) {
+		$hasPendingPayments = static::pendingPaymentExists($fileStamp);
+		Billrun_Factory::db()->logCollection()->update(static::getRequestFileQuery($fileStamp), ['$set' => [static::PENDING_PAYMENTS_FIELD => $hasPendingPayments]]);
+		return $hasPendingPayments;
+	}
+
+	/**
+	 * Link one more response file to a transactions request file (a mixed response file can both approve and reject)
+	 *
+	 * @param string $fileStamp - the transactions request file's log stamp
+	 * @param boolean $approved - the response file approved payments of this request file
+	 * @param boolean $rejected - the response file rejected payments of this request file
+	 */
+	public static function linkResponseFile($fileStamp, $approved, $rejected) {
+		$inc = [];
+		if ($approved) {
+			$inc[static::LINKED_APPROVAL_FILES_FIELD] = 1;
+		}
+		if ($rejected) {
+			$inc[static::LINKED_REJECTION_FILES_FIELD] = 1;
+		}
+		if (!empty($inc)) {
+			Billrun_Factory::log("Linking response file to transactions request file " . $fileStamp, Zend_Log::DEBUG);
+			Billrun_Factory::db()->logCollection()->update(static::getRequestFileQuery($fileStamp), ['$inc' => $inc]);
+		}
+		static::refreshPendingPaymentsFlag($fileStamp);
+	}
+
+	protected static function getRequestFileQuery($fileStamp) {
+		return [
+			'stamp' => $fileStamp,
+			'type' => 'custom_payment_gateway',
+			'payments_file_type' => static::$type,
+		];
+	}
+
+	/**
+	 * Whether a transactions request file's generation finished (otherwise its payments may still be created).
+	 * Approve / reject, cancel and reversals refuse working on a file that is not completed.
+	 *
+	 * @param array|Mongodloid_Entity $logEntry - the transactions request file's log entry
+	 * @return boolean
+	 */
+	public static function isRequestFileCompleted($logEntry) {
+		return !empty($logEntry['process_time']);
+	}
+
+	public static function getRequestFileNotCompletedMessage($fileStamp) {
+		return "Transactions request file " . $fileStamp . " generation was not finished";
+	}
+
+	/**
+	 * Validate a request to approve / reject the pending payments of a transactions request file.
+	 * Used by the API before dispatching the request - the run (CLI / worker) checks the file again under the file lock (see handlePendingPayments).
+	 *
+	 * @param string $fileStamp - the transactions request file's log stamp
+	 * @param string $operation - approve / reject
+	 * @throws Exception with the reason the request cannot be handled
+	 */
+	public static function validatePendingPaymentsRequest($fileStamp, $operation) {
+		static::validatePendingPaymentsParams($fileStamp, $operation);
+		static::validatePendingPaymentsFile($fileStamp);
+		// needed for the API status - the API only dispatches the request, so it reports a busy file right away
+		// instead of returning success for a run that will fail on the lock (the lock itself is taken in handlePendingPayments)
+		$fileLock = new Billrun_Generator_PaymentGateway_Custom_TransactionsRequestFileOperationsLock($fileStamp);
+		if ($fileLock->isLocked()) {
+			throw new Exception($fileLock->getLockedMessage());
+		}
+	}
+
+	/**
+	 * The request's own values - checked before any DB access
+	 */
+	protected static function validatePendingPaymentsParams($fileStamp, $operation) {
+		if (!in_array($operation, [static::APPROVE_PENDING_PAYMENTS, static::REJECT_PENDING_PAYMENTS], true)) {
+			throw new Exception("Unknown pending payments operation " . $operation);
+		}
+		if (empty($fileStamp) || !is_string($fileStamp)) {
+			throw new Exception("Missing transactions request file stamp");
+		}
+	}
+
+	/**
+	 * The transactions request file's state - the run checks it again while holding the file's lock, as it might have changed since the API checked it
+	 */
+	protected static function validatePendingPaymentsFile($fileStamp) {
+		$file = Billrun_Factory::db()->logCollection()->setReadPreference('RP_PRIMARY')->query(static::getRequestFileQuery($fileStamp))->cursor()->current();
+		if ($file->isEmpty()) {
+			throw new Exception("Transactions request file " . $fileStamp . " was not found");
+		}
+		if (!static::isRequestFileCompleted($file)) {
+			throw new Exception(static::getRequestFileNotCompletedMessage($fileStamp));
+		}
+		if (isset($file['affects_bills']) && !$file['affects_bills']) {
+			throw new Exception("Transactions request file " . $fileStamp . " doesn't generate payments");
+		}
+		if (!empty($file['cancellation_status'])) {
+			throw new Exception("Transactions request file " . $fileStamp . " was cancelled or is being cancelled");
+		}
+		if (($file['file_status'] ?? null) === static::ASSUME_APPROVED_FILE_STATE) {
+			throw new Exception("Approving / rejecting pending payments is not applicable on assume_approved transactions request file " . $fileStamp);
+		}
+		if (!static::pendingPaymentExists($fileStamp)) {
+			throw new Exception("Transactions request file " . $fileStamp . " has no pending payments");
+		}
+	}
+
+	/**
+	 * Approve / reject all the payments of a transactions request file that are still waiting for confirmation
+	 *
+	 * @param string $fileStamp - the transactions request file's log stamp
+	 * @param string $operation - approve / reject
+	 * @param string $username - the user who asked for the operation
+	 * @throws Exception when the request is not valid (see validatePendingPaymentsRequest)
+	 */
+	public static function handlePendingPayments($fileStamp, $operation, $username = null) {
+		static::validatePendingPaymentsParams($fileStamp, $operation);
+		// no cancel / reversals / other approve / reject on the same file meanwhile
+		$fileLock = new Billrun_Generator_PaymentGateway_Custom_TransactionsRequestFileOperationsLock($fileStamp);
+		if (!$fileLock->lock()) {
+			throw new Exception($fileLock->getLockedMessage());
+		}
+		try {
+			// under the lock, so the file can't change between the check and the run
+			static::validatePendingPaymentsFile($fileStamp);
+			static::runPendingPayments($fileStamp, $operation, $username);
+		} finally {
+			if (!$fileLock->release()) {
+				Billrun_Factory::log("Problem in releasing the lock of transactions request file " . $fileStamp, Zend_Log::ALERT);
+			}
+		}
+	}
+
+	protected static function runPendingPayments($fileStamp, $operation, $username) {
+		$startTime = new Mongodloid_Date();
+		$handled = 0;
+		$skipped = 0;
+		$errors = [];
+		$pendingPayments = Billrun_Factory::db()->billsCollection()->setReadPreference('RP_PRIMARY')->query(static::getPendingPaymentsQuery($fileStamp))->cursor();
+		$paymentsToHandle = [];
+		foreach ($pendingPayments as $paymentData) {
+			$paymentsToHandle[] = ['txid' => $paymentData['txid'], 'aid' => $paymentData['aid']];
+		}
+		$paymentManager = Billrun_PaymentManager::getInstance();
+		foreach ($paymentsToHandle as $paymentToHandle) {
+			$txid = $paymentToHandle['txid'];
+			// same account lock as charging / CPF generation, so the account's bills are not changed by both at once
+			$lock = ['action' => 'charge_account', 'aid' => $paymentToHandle['aid']];
+			if (!$paymentManager->lockPaymentAction($lock)) {
+				$message = "Charging is already running for account " . $lock['aid'] . ", payment " . $txid . " of transactions request file " . $fileStamp . " was not handled";
+				Billrun_Factory::log($message, Zend_Log::NOTICE);
+				$errors[] = $message;
+				continue;
+			}
+			try {
+				// reload the payment under the account lock - it might have been changed meanwhile
+				$payment = Billrun_Bill_Payment::getInstanceByid($txid, 'RP_PRIMARY');
+				if (is_null($payment) || !$payment->isWaiting() || $payment->isRejected() || $payment->isCancelled()) {
+					Billrun_Factory::log("Payment " . $txid . " of transactions request file " . $fileStamp . " is no longer pending, skipping it", Zend_Log::NOTICE);
+					$skipped++;
+					continue;
+				}
+				if ($operation == static::APPROVE_PENDING_PAYMENTS) {
+					$payment->approve();
+				} else {
+					$payment->reject();
+				}
+				$handled++;
+			} catch (Exception $ex) {
+				$message = "Failed to " . $operation . " payment " . $txid . " of transactions request file " . $fileStamp . ". Error: " . $ex->getMessage();
+				Billrun_Factory::log($message, Zend_Log::ALERT);
+				$errors[] = $message;
+			} finally {
+				if (!$paymentManager->releasePaymentAction($lock)) {
+					Billrun_Factory::log("Problem in releasing operation charge_account for account " . $lock['aid'] . " when handling pending payments of transactions request file " . $fileStamp, Zend_Log::ALERT);
+				}
+			}
+		}
+		static::refreshPendingPaymentsFlag($fileStamp);
+		$summary = [
+			'operation' => $operation,
+			'created_by' => $username,
+			'start_time' => date(Billrun_Base::base_datetimeformat, $startTime->sec),
+			'end_time' => date(Billrun_Base::base_datetimeformat),
+			'handled' => $handled,
+			'skipped' => $skipped,
+			'failed' => count($errors),
+			'errors' => $errors,
+		];
+		Billrun_Factory::log("Pending payments handling summary of transactions request file " . $fileStamp . ": " . json_encode($summary), Zend_Log::DEBUG);
+	}
 }

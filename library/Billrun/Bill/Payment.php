@@ -40,6 +40,7 @@ abstract class Billrun_Bill_Payment extends Billrun_Bill {
 	 */
 	protected $optionalFields = array('payer_name', 'aaddress', 'azip', 'acity', 'IBAN', 'bank_name', 'BIC', 'cancel', 'RUM', 'correction', 'rejection', 'rejected', 'original_txid', 'rejection_code', 'source', 'pays', 'country', 'paid_by', 'vendor_response', 'payment_method', 'legacy_migration');
 	protected $known_sources;
+	public $forced_uf;
 	protected static $aids;
         
         const txIdLength = 13;
@@ -510,6 +511,42 @@ abstract class Billrun_Bill_Payment extends Billrun_Bill {
 		return $cancellationPayment;
 	}
 
+	/**
+	 * Approve a payment waiting for confirmation, the same way an approval response file does:
+	 * confirm it, mark the bills it pays as paid, and trigger the charge / refund success events.
+	 */
+	public function approve() {
+		Billrun_Factory::log('Approving pending transaction ' . $this->getId(), Zend_Log::DEBUG);
+		$this->setPending(false);
+		$this->updateConfirmation();
+		$this->markApproved('Completed', 'RP_PRIMARY');
+		$billData = $this->getRawData();
+		if (isset($billData['left_to_pay']) && $billData['due'] > (0 + Billrun_Bill::precision)) {
+			Billrun_Factory::dispatcher()->trigger('afterRefundSuccess', array($billData));
+		}
+		if (isset($billData['left']) && $billData['due'] < (0 - Billrun_Bill::precision)) {
+			Billrun_Factory::dispatcher()->trigger('afterChargeSuccess', array($billData));
+		}
+	}
+
+	/**
+	 * Reject a payment waiting for confirmation, the same way a rejection response file does:
+	 * save its rejection (negative) payment, mark it rejected and detach it from its linked bills.
+	 * @param string $rejectionCode the rejection code saved on the rejection payment
+	 * @return Billrun_Bill_Payment the saved rejection payment
+	 */
+	public function reject($rejectionCode = 'manual_rejection') {
+		Billrun_Factory::log('Rejecting pending transaction ' . $this->getId(), Zend_Log::DEBUG);
+		$this->setPending(false);
+		$rejection = $this->getRejectionPayment(['status' => $rejectionCode]);
+		$rejection->setConfirmationStatus(false);
+		$rejection->save();
+		$this->markRejected();
+		$this->updatePastRejectionsOnProcessingFiles();
+		Billrun_Factory::dispatcher()->trigger('afterRejection', array($this->getRawData()));
+		return $rejection;
+	}
+
 	public function getCountry() {
 		return isset($this->data['country']) ? $this->data['country'] : '';
 	}
@@ -728,7 +765,11 @@ abstract class Billrun_Bill_Payment extends Billrun_Bill {
 					Billrun_Factory::log("Processing bills for account " . $billDetails['aid'], Zend_Log::DEBUG);
 					$paymentParams = array();
 					$subscriber = $accounts_in_array[$billDetails['aid']];
-					$gatewayDetails = Billrun_Util::getIn($paymentData, $billDetails['aid'], $subscriber['payment_gateway']['active']);
+					// BRCD-785: when this account does not pay itself (is_payer=false), charge using the
+					// nearest payer ancestor's payment gateway. Resolved from current flags at execution time;
+					// the bill/payment still references the account's own aid (A/R stays put).
+					$defaultGatewayDetails = self::resolvePayerGatewayDetails($subscriber);
+					$gatewayDetails = Billrun_Util::getIn($paymentData, $billDetails['aid'], $defaultGatewayDetails);
 					if (!Billrun_PaymentGateway::isValidGatewayStructure($gatewayDetails)) {
 						Billrun_Factory::log("Non valid payment gateway for aid = " . $billDetails['aid'], Zend_Log::ALERT);
 						continue;
@@ -906,6 +947,84 @@ abstract class Billrun_Bill_Payment extends Billrun_Bill {
 			}
 		}
 		return $accounts_in_array;
+	}
+
+	/**
+	 * BRCD-785: the payment-gateway details that should be charged for the given account.
+	 *
+	 * If the account pays itself (is_payer=true/absent) its own active gateway is used. Otherwise the
+	 * nearest ancestor up the parent_aid chain with is_payer=true is located (at execution time, from the
+	 * accounts' current revisions) and that ancestor's active gateway is used. Falls back to the account's
+	 * own gateway when no payer ancestor resolves (the caller's gateway-validity check then handles it).
+	 *
+	 * @param array|Mongodloid_Entity $account
+	 * @return mixed payment_gateway.active details (or null)
+	 */
+	protected static function resolvePayerGatewayDetails($account) {
+		$data = ($account instanceof Mongodloid_Entity) ? $account->getRawData() : (array) $account;
+		$ownGateway = Billrun_Util::getIn($data, array('payment_gateway', 'active'), null);
+		if (self::accountIsPayer($data)) {
+			return $ownGateway;
+		}
+		$payerData = self::findPayerAccount($data);
+		if (!empty($payerData)) {
+			return Billrun_Util::getIn($payerData, array('payment_gateway', 'active'), $ownGateway);
+		}
+		return $ownGateway;
+	}
+
+	/**
+	 * Whether an account pays its own bills (is_payer true/absent).
+	 */
+	protected static function accountIsPayer($data) {
+		if (!array_key_exists('is_payer', $data) || is_null($data['is_payer'])) {
+			return true;
+		}
+		return Billrun_Util::toBool($data['is_payer'], true);
+	}
+
+	/**
+	 * Walk up the parent_aid chain to the nearest payer ancestor; null if none resolves.
+	 *
+	 * Intentionally resolves from each account's CURRENT (latest) revision, not an end-of-cycle snapshot:
+	 * per spec, charging/collection uses the payer in effect at execution time, so debt on older invoices
+	 * follows the account's latest is_payer/parent_aid. (This is why it loads via the account source
+	 * directly rather than through the cycle-scoped Billrun_Cycle_Hierarchy resolver.)
+	 *
+	 * @param array $data account raw data
+	 * @return array|null payer account raw data
+	 */
+	protected static function findPayerAccount($data) {
+		$maxDepth = Billrun_Cycle_Hierarchy::getMaxDepth();
+		$visited = array();
+		if (isset($data['aid'])) {
+			$visited[intval($data['aid'])] = true;
+		}
+		$parentAid = self::parentAidOf($data);
+		$hops = 0;
+		while (!is_null($parentAid) && !isset($visited[$parentAid]) && $hops <= $maxDepth) {
+			$visited[$parentAid] = true;
+			// only query keys allowed by Billrun_Account::buildQuery may be passed (an unknown key, e.g.
+			// 'type', makes the load fail and the charge silently falls back to the child's own gateway)
+			$parent = Billrun_Factory::account()->loadAccountForQuery(array('aid' => $parentAid));
+			if (empty($parent)) {
+				return null; // dangling parent
+			}
+			$parentData = ($parent instanceof Mongodloid_Entity) ? $parent->getRawData() : (array) $parent;
+			if (self::accountIsPayer($parentData)) {
+				return $parentData;
+			}
+			$parentAid = self::parentAidOf($parentData);
+			$hops++;
+		}
+		return null;
+	}
+
+	protected static function parentAidOf($data) {
+		if (!isset($data['parent_aid']) || $data['parent_aid'] === '' || is_null($data['parent_aid'])) {
+			return null;
+		}
+		return intval($data['parent_aid']);
 	}
 
 	/**

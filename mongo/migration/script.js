@@ -2277,6 +2277,21 @@ runOnce(lastConfig, 'BRCD-5278', function () {
 	configValues.response_sftp_remote_directory = "";
 });
 
+// BRCD-785 customer hierarchy: add the three system account fields (parent_aid / issues_invoice /
+// is_payer) and the parent_aid index. Wrapped in runOnce so the task code is recorded in
+// past_migration_tasks and the block is skipped on subsequent script runs.
+lastConfig = runOnce(lastConfig, 'BRCD-785', function () {
+    var brcd785_fields = [
+        { "field_name": "parent_aid", "system": true, "type": "integer", "mandatory": false, "editable": true, "display": true, "show_in_list": false, "unique": false, "default_value": null, "title": "Parent account" },
+        { "field_name": "issues_invoice", "system": true, "type": "boolean", "mandatory": false, "editable": true, "display": true, "show_in_list": false, "default_value": true, "title": "Issues invoice" },
+        { "field_name": "is_payer", "system": true, "type": "boolean", "mandatory": false, "editable": true, "display": true, "show_in_list": false, "default_value": true, "title": "Is payer" }
+    ];
+    for (var brcd785_idx in brcd785_fields) {
+        lastConfig['subscribers'] = addFieldToConfig(lastConfig['subscribers'], brcd785_fields[brcd785_idx], 'account');
+    }
+    db.subscribers.createIndex({ 'parent_aid': 1 }, { unique: false, sparse: true, background: true });
+});
+
 runOnce(lastConfig, 'BRCD-4950', function () {
 	db.plugin_teldas_ina_numbers.createIndex({'subscriberNumber': 1 , 'transactionDatetime':1, 'transactionDatetimeTo':1, 'tariffProfile':1, 'tspId':1, 'accessAbroad':1, 'futureModify':1}, { unique: true , sparse: false, background: true, name:"ina_numbers_unique_index_1" });
 	_dropIndex("plugin_teldas_ina_numbers", "ina_numbers_unique_index");
@@ -2296,6 +2311,36 @@ runOnce(lastConfig, 'BRCD-5421', function () {
 
 runOnce(lastConfig, 'BRCD-4748', function () {
 	db.events.ensureIndex({'notify_time': 1 , 'start_notify_time': 1}, { unique: false , sparse: false, background: true });
+});
+
+// BRCD-5499: update jsignpdf exec_path to the bundled jsignpdf 3.1.0 launcher script.
+runOnce(lastConfig, 'BRCD-5499', function () {
+	if (typeof lastConfig.signer !== 'undefined' && typeof lastConfig.signer.jsignpdf !== 'undefined') {
+		lastConfig.signer.jsignpdf.exec_path = "/opt/jsignpdf-3.2.1/bin/jsignpdf.sh";
+	}
+});
+
+// BRCD-3491 - rename bills.generated_pg_file_log -> bills.log_stamp.
+runOnce(lastConfig, 'BRCD-3491', function () {
+    db.bills.updateMany(
+        { 
+            generated_pg_file_log: { $exists: true }, 
+        },
+        { 
+			/**
+			 * rename: 
+			 * It creates the new field name (log_stamp) with the value of the old field (generated_pg_file_log).
+			 * If the new field (log_stamp) already exists, it overwrites it completely.
+			 * It automatically deletes (unsets) the old field (generated_pg_file_log).
+			 */
+            $rename: { 'generated_pg_file_log': 'log_stamp' } 
+        }
+    );
+});
+
+// BRCD-5287 - bills index on log_stamp (Reversals CPF queries).
+runOnce(lastConfig, 'BRCD-5287', function () {
+    db.bills.createIndex({ 'log_stamp': 1 }, { unique: false, sparse: true, background: true });
 });
 
 db.config.insertOne(lastConfig);

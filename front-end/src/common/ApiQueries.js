@@ -229,6 +229,15 @@ export const getCreditChargeQuery = params => ({
   params,
 });
 
+export const getAdjustInvoiceQuery = (aid, billrunKey, creditLines) => ({
+  api: 'adjustinvoice',
+  params: [
+    { aid },
+    { billrun_key: billrunKey },
+    { credit_lines: JSON.stringify(creditLines) },
+  ],
+});
+
 /* List Components queries */
 export const usageListQuery = (query, page, sort, size) => ({
   entity: 'lines',
@@ -431,6 +440,12 @@ export const getDeleteLineQuery = id => ({
 // List
 export const getAccountsQuery = (project = { aid: 1, firstname: 1, lastname: 1 }) =>
   getEntitesQuery('accounts', project, {type: 'account'});
+
+export const getHierarchyQuery = (aid) => ({
+  action: 'gethierarchy',
+  entity: 'accounts',
+  params: [{ query: JSON.stringify({ aid }) }],
+});
 export const getSubscriptionsWithAidQuery = (project = { aid: 1, sid: 1, firstname: 1, lastname: 1 }) =>
   getEntitesQuery('subscribers', project, {type: 'subscriber'});
 export const getSubscribersByAidQuery = (aid) =>
@@ -586,6 +601,22 @@ export const cancelTransactionsRequestFileQuery = (logStamp, paymentGateway) => 
   params: [
     { log_stamp: logStamp },
     { payment_gateway: paymentGateway },
+  ],
+});
+
+export const handleAcceptPendingPaymentsQuery = logStamp => ({
+  api: 'custompaymentgateway',
+  action: 'approvePendingPayments',
+  params: [
+    { log_stamp: logStamp },
+  ],
+});
+
+export const handleRejectPendingPaymentsQuery = logStamp => ({
+  api: 'custompaymentgateway',
+  action: 'rejectPendingPayments',
+  params: [
+    { log_stamp: logStamp },
   ],
 });
 
@@ -1112,5 +1143,19 @@ export const getExternalLoginQuery = (protocol, returnTo, provider) => {
     api: 'Auth',
     action: 'login',
     params,
+  });
+};
+
+export const saveOAuth2SettingsQuery = (settingsData) => {
+  const formData = new FormData();
+  formData.append('action', 'save');
+  formData.append('data', JSON.stringify(settingsData));
+
+  return ({
+    api: 'oauth2refresh',
+    options: {
+      method: 'POST',
+      body: formData,
+    },
   });
 };

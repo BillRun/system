@@ -21,20 +21,31 @@ class Billrun_Generator_PaymentGateway_Custom_Reversals extends Billrun_Generato
 	protected $filterParams = array('log_stamp', 'original_txid');
 
 	/**
-	 * Multi-file (batch) continuation state: the reversible bills that were already
-	 * pulled but not treated when the current file hit max_records.
+	 * Reverse while holding the source transactions request file's lock - no approve / reject / cancel / other reversals on it meanwhile
 	 */
-	protected $pendingReversals = null;
-
 	public function load() {
-		$continuation = is_array($this->pendingReversals);
-		$this->hasMoreRecords = false;
-		if ($continuation) {
-			$this->logFile->setStartProcessTime();
-			$matched = $this->pendingReversals;
-			$this->pendingReversals = null;
-			Billrun_Factory::log()->log('Batch continuation: processing ' . count($matched) . ' remaining reversals for file type ' . $this->configByType['file_type'], Zend_Log::INFO);
-		} else {
+		$logStamp = !empty($this->options['log_stamp']) ? $this->options['log_stamp'] : null;
+		if (empty($logStamp)) {
+			// reports the missing log_stamp
+			return $this->loadReversals();
+		}
+		$fileLock = new Billrun_Generator_PaymentGateway_Custom_TransactionsRequestFileOperationsLock($logStamp);
+		if (!$fileLock->lock()) {
+			$message = $fileLock->getLockedMessage();
+			$this->logFile->updateLogFileField('errors', $message);
+			$this->logFile->saveLogFileFields();
+			throw new Exception($message);
+		}
+		try {
+			$this->loadReversals();
+		} finally {
+			if (!$fileLock->release()) {
+				Billrun_Factory::log("Problem in releasing the lock of transactions request file " . $logStamp, Zend_Log::ALERT);
+			}
+		}
+	}
+
+	protected function loadReversals() {
 		if (!$this->validateExtraParams()) {
 			$message = "Parameters not validated for file type " . $this->configByType['file_type'] . '. No file was generated.';
 			$this->logFile->updateLogFileField('errors', $message);
@@ -50,18 +61,13 @@ class Billrun_Generator_PaymentGateway_Custom_Reversals extends Billrun_Generato
 			$this->logFile->saveLogFileFields();
 			throw new Exception($message);
 		}
-		$originalTxids = $this->parseOriginalTxids(!empty($this->options['original_txid']) ? $this->options['original_txid'] : null);
+		$originalTxids = static::parseOriginalTxids(!empty($this->options['original_txid']) ? $this->options['original_txid'] : null);
 
-		$this->assertSourceLogNotAssumeApproved($logStamp);
+		static::validateReversalsRequest($logStamp);
 
 		Billrun_Factory::log()->log('Parameters are valid for reversals file type ' . $this->configByType['file_type'] . '. Starting to pull bills..', Zend_Log::INFO);
 
 		$matched = $this->loadReversibleBills($logStamp, $originalTxids);
-		}
-		$this->fileEntitiesLoaded += count($matched);
-		// the log record gets the summed entities_loaded/entities_treated fields
-		// once, at file close (updateLogGenerationSummary)
-		Billrun_Factory::log()->log('generator entities loaded: ' . count($matched), Zend_Log::INFO);
 
 		Billrun_Factory::dispatcher()->trigger('afterGeneratorLoadData', array('generator' => $this));
 		$this->data = array();
@@ -82,12 +88,8 @@ class Billrun_Generator_PaymentGateway_Custom_Reversals extends Billrun_Generato
 		Billrun_Factory::log()->log("Processing the pulled bills..", Zend_Log::INFO);
 		$this->setFileMandatoryFields();
 
-		foreach ($matched as $matchedIndex => $raw) {
+		foreach ($matched as $raw) {
 			if (!is_null($maxRecords) && count($this->data) == $maxRecords) {
-				Billrun_Factory::log()->log("Reached max records limit of " . $maxRecords . " for reversals file type " . $this->configByType['file_type'] . ". The remaining reversals continue in the next file of the batch", Zend_Log::INFO);
-				// keep the untreated reversals for the next file of the batch ($matched
-				// is always sequentially keyed - built by appends or a prior slice)
-				$this->pendingReversals = array_slice($matched, $matchedIndex);
 				break;
 			}
 			if (!isset($accountsInArray[$raw['aid']])) {
@@ -164,17 +166,12 @@ class Billrun_Generator_PaymentGateway_Custom_Reversals extends Billrun_Generato
 				continue;
 			}
 
-			$cancellationExtraFields = array(
+			$cancellation->setExtraFields(array(
 				'log_stamp' => $this->generatedLogFileStamp,
 				'process_time' => new Mongodloid_Date($this->now),
 				'file' => $this->getFilename(),
 				'waiting_for_confirmation' => true,
-			);
-			if (!empty($this->batchLogFile)) {
-				// bills of a split run carry the shared batch_id (file #1's bills get it retroactively when the run splits)
-				$cancellationExtraFields['batch_id'] = $this->batchId;
-			}
-			$cancellation->setExtraFields($cancellationExtraFields);
+			));
 
 			$lineParams = $cancellation->getRawData();
 			if (isset($paymentParams['card_token'])) {
@@ -225,11 +222,12 @@ class Billrun_Generator_PaymentGateway_Custom_Reversals extends Billrun_Generato
 		}
 
 		$numberOfRecordsToTreat = count($this->data);
+		$message = 'generator entities treated: ' . $numberOfRecordsToTreat;
 		$this->file_transactions_counter = $numberOfRecordsToTreat;
-		Billrun_Factory::log()->log('generator entities treated: ' . $numberOfRecordsToTreat, Zend_Log::INFO);
+		Billrun_Factory::log()->log($message, Zend_Log::INFO);
+		$this->logFile->updateLogFileField('info', $message);
 		$this->headers = !empty($header = $this->getHeaderLine()) ? array($header) : array();
 		$this->trailers = !empty($trailer = $this->getTrailerLine()) ? array($trailer) : array();
-		$this->hasMoreRecords = !empty($this->pendingReversals);
 	}
 
 	/**
@@ -247,7 +245,7 @@ class Billrun_Generator_PaymentGateway_Custom_Reversals extends Billrun_Generato
 	 *   - string  -> comma/pipe-separated values (API path).
 	 *   - array   -> already-split values (CLI path: Billrun_Controller_Cli auto-splits comma-separated args).
 	 */
-	protected function parseOriginalTxids($raw) {
+	protected static function parseOriginalTxids($raw) {
 		if (empty($raw)) {
 			return array();
 		}
@@ -264,11 +262,20 @@ class Billrun_Generator_PaymentGateway_Custom_Reversals extends Billrun_Generato
 	}
 
 	/**
-	 * Defensive check on the source log file (transactions_request) referenced by log_stamp.
+	 * Validate a request to reverse payments of a transactions request file:
+	 * the log stamp, and the source transactions request file - it exists, it is not assume_approved,
+	 * its generation finished and it was not cancelled / is not being cancelled.
 	 * The bill-level assume_approved flag is the primary gate (already in loadReversibleBills query);
 	 * this is the file-level gate that gives a clearer error.
+	 * Used both before dispatching the request (API) and when running it (CLI / worker, under the file lock).
+	 *
+	 * @param string $logStamp - the source transactions request file's log stamp
+	 * @throws Exception with the reason the request cannot be handled
 	 */
-	protected function assertSourceLogNotAssumeApproved($logStamp) {
+	public static function validateReversalsRequest($logStamp) {
+		if (empty($logStamp)) {
+			throw new Exception("Missing mandatory log_stamp parameter");
+		}
 		$sourceLog = Billrun_Factory::db()->logCollection()->query(array(
 			'source' => 'custom_payment_files',
 			'stamp' => $logStamp,
@@ -279,6 +286,13 @@ class Billrun_Generator_PaymentGateway_Custom_Reversals extends Billrun_Generato
 		}
 		if ($sourceLog->get('file_status') === Billrun_Generator_PaymentGateway_Custom_TransactionsRequest::ASSUME_APPROVED_FILE_STATE) {
 			throw new Exception("Reversals are not applicable on assume_approved transactions_request file (log_stamp $logStamp)");
+		}
+		// the source file must be fully generated and sent
+		if (!static::isRequestFileCompleted($sourceLog)) {
+			throw new Exception(static::getRequestFileNotCompletedMessage($logStamp));
+		}
+		if (!empty($sourceLog['cancellation_status'])) {
+			throw new Exception("Reversals are not applicable on transactions_request file that was cancelled or is being cancelled (log_stamp $logStamp)");
 		}
 	}
 
@@ -292,10 +306,37 @@ class Billrun_Generator_PaymentGateway_Custom_Reversals extends Billrun_Generato
 	 * Cancellation records (same txid as their original) are excluded via cancel:{$exists:false}.
 	 */
 	protected function loadReversibleBills($logStamp, $originalTxids) {
+		try {
+			return static::queryReversibleBills($this->gatewayName, $logStamp, $originalTxids);
+		} catch (Exception $ex) {
+			$this->logFile->updateLogFileField('errors', $ex->getMessage());
+			$this->logFile->saveLogFileFields();
+			throw $ex;
+		}
+	}
+
+	/**
+	 * Validate that the request has bills to reverse, before dispatching it (API).
+	 * The run (CLI / worker) loads the bills again under the file lock (loadReversibleBills).
+	 *
+	 * @param string $gatewayName - the payment gateway name
+	 * @param string $logStamp - the source transactions request file's log stamp
+	 * @param string|array $originalTxid - the requested original txids (empty = all the file's cancellable bills)
+	 * @throws Exception when there are no cancellable bills / a requested txid cannot be reversed
+	 */
+	public static function validateReversibleBills($gatewayName, $logStamp, $originalTxid = null) {
+		static::queryReversibleBills($gatewayName, $logStamp, static::parseOriginalTxids($originalTxid), true);
+	}
+
+	/**
+	 * @param boolean $validateOnly - only check the result, without loading the full bills:
+	 *   txid only, and a single bill when no txids given (the strict txids check needs every requested txid)
+	 */
+	protected static function queryReversibleBills($gatewayName, $logStamp, $originalTxids, $validateOnly = false) {
 		$query = array(
 			'type' => 'rec',
 			'log_stamp' => $logStamp,
-			'cpg_name' => $this->gatewayName,
+			'cpg_name' => $gatewayName,
 			'cancel' => array('$exists' => false),
 			'waiting_for_confirmation' => array('$ne' => true),
 			'cancelled' => array('$ne' => true),
@@ -309,7 +350,14 @@ class Billrun_Generator_PaymentGateway_Custom_Reversals extends Billrun_Generato
 		if (!empty($originalTxids)) {
 			$query['txid'] = array('$in' => $originalTxids);
 		}
-		$cursor = $this->bills->query($query)->cursor();
+		$billsQuery = Billrun_Factory::db()->billsCollection()->query($query);
+		if ($validateOnly) {
+			$billsQuery->project(array('txid' => 1));
+		}
+		$cursor = $billsQuery->cursor();
+		if ($validateOnly && empty($originalTxids)) {
+			$cursor->limit(1);
+		}
 		$cancellable = array();
 		foreach ($cursor as $doc) {
 			$cancellable[] = $doc->getRawData();
@@ -319,18 +367,12 @@ class Billrun_Generator_PaymentGateway_Custom_Reversals extends Billrun_Generato
 			$cancellableTxids = array_map(function ($b) { return $b['txid']; }, $cancellable);
 			$notReversible = array_values(array_diff($originalTxids, $cancellableTxids));
 			if (!empty($notReversible)) {
-				$message = "Reversals strict abort: the following original_txid value(s) cannot be reversed under log_stamp $logStamp - either not a confirmed payment record from this transactions_request file, or in a non-cancellable state (already cancelled / rejected / denied / assume_approved / waiting for confirmation): " . implode(', ', $notReversible) . ". Aborting with no mutations.";
-				$this->logFile->updateLogFileField('errors', $message);
-				$this->logFile->saveLogFileFields();
-				throw new Exception($message);
+				throw new Exception("Reversals strict abort: the following original_txid value(s) cannot be reversed under log_stamp $logStamp - either not a confirmed payment record from this transactions_request file, or in a non-cancellable state (already cancelled / rejected / denied / assume_approved / waiting for confirmation): " . implode(', ', $notReversible) . ". Aborting with no mutations.");
 			}
 		}
 
 		if (empty($cancellable)) {
-			$message = "No cancellable bills under log_stamp $logStamp";
-			$this->logFile->updateLogFileField('errors', $message);
-			$this->logFile->saveLogFileFields();
-			throw new Exception($message);
+			throw new Exception("No cancellable bills under log_stamp $logStamp");
 		}
 
 		return $cancellable;
