@@ -54,10 +54,31 @@ class JobsqueueModel extends TableModel {
 		return $result->getRawData();
 	}
 	
-	public function getLatestJobs($job_type, $limit, $future_only = false, $include_cancelled = false) {
+	/**
+	 * the latest jobs of a type, newest first
+	 * 
+	 * @param string $job_type the job type (body.type)
+	 * @param int $limit max number of jobs to return
+	 * @param bool $future_only only jobs scheduled ahead of now
+	 * @param bool $include_cancelled whether cancelled jobs count
+	 * @param array $additionalQuery more conditions on the message fields, e.g. body.config.<field>,
+	 * merged on top of the type
+	 * @param Mongodloid_Date $createdFrom the oldest job to consider; null for no bound. With the type,
+	 * this is the collection's (body.type, created) index, so only that type's index range is read
+	 * @param string $readPreference e.g. 'RP_PRIMARY' when the result must see the latest writes
+	 * 
+	 * @return array the jobs' raw data
+	 */
+	public function getLatestJobs($job_type, $limit, $future_only = false, $include_cancelled = false, array $additionalQuery = [], $createdFrom = null, $readPreference = null) {
 		$query = array(
 			'body.type' => ucfirst($job_type),
 		);
+		
+		if (!is_null($createdFrom)) {
+			$query['created'] = [
+				'$gte' => $createdFrom
+			];
+		}
 		
 		if ($future_only) {
 			$query['schedule'] = [
@@ -70,8 +91,13 @@ class JobsqueueModel extends TableModel {
 				'$ne' => 1
 			];
 		}
+		
+		$query = array_merge($query, $additionalQuery);
 
 		$entries = $this->collection->query($query)->cursor()->sort(['created' => -1])->limit($limit);
+		if (!is_null($readPreference)) {
+			$entries->setReadPreference($readPreference);
+		}
 		$ret = [];
 		foreach ($entries as $entry) {
 			$ret[] = $entry->getRawData();
@@ -96,8 +122,17 @@ class JobsqueueModel extends TableModel {
 		return $ret;
 	}
 	
+	/**
+	 * method to cancel job from the jobs queue
+	 * @param string $md5 the jobs md5 (id)
+	 * @param bool $includeChildJobs decide if to delete child jobs
+	 * 
+	 * @return array query results of the delete op
+	 * 
+	 * @todo put the cancel job into jobs queue internals or Jobsmanager class
+	 */
 	public function cancelJob($md5, $includeChildJobs = false) {
-		$query = [
+		$query = $beforeQuery = [
 			'start_time' => ['$exists' => 0],
 			'done' => ['$ne' => 1],
 		];
@@ -118,8 +153,20 @@ class JobsqueueModel extends TableModel {
 				'cancel_time' => new Mongodloid_Date(),		
 			]
 		];
+		
+		$beforeQuery['md5'] = $md5;
+		$beforeRecord = $this->collection->query($beforeQuery)->cursor()->current();
+		
 		$options = ['upsert' => false, 'multiple' => $multiple];
 		$ret = $this->collection->update($query, $update, $options);
+		
+		if (!empty($ret['nModified']) && $ret['nModified'] >= 1) {
+			$beforeAr = $beforeRecord->getRawData();
+			$afterAr = array_merge($beforeAr, $update['$set']);
+			$afterAr['includeChildJobs'] = $includeChildJobs ?? false;
+			Billrun_AuditTrail_Util::trackChanges('cancelled', $md5, 'jobs_messages', $beforeAr, $afterAr);
+		}
+		
 		return $ret;
 	}
 

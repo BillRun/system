@@ -27,11 +27,35 @@ class Generator_BillrunToBill extends Billrun_Generator {
 	protected $sendToRremoteServer = false;
 	protected $filtration = null;
 	protected $invoicing_days = [];
+	protected $accountsInArray = [];
+	protected $excludedInvoices = [];
+	protected $includedAids = null;
+	protected $excludedAids = [];
+	protected $shouldLoadAccounts = true;
+	public $data;
 
 	public function __construct($options) {
 		$options['auto_create_dir']=false;
 		if (!empty($options['invoices'])) {
 			$this->invoices = Billrun_Util::verify_array($options['invoices'], 'int');
+		}
+		// filtration options, aligned with the cycle confirmation job options.
+		// isset (rather than !empty) on the inclusion options - an empty inclusion list
+		// means nothing should be loaded, not that the filter should be dropped
+		if (isset($options['include_invoices'])) {
+			$this->invoices = Billrun_Util::verify_array($options['include_invoices'], 'int');
+		}
+		if (!empty($options['exclude_invoices'])) {
+			$this->excludedInvoices = Billrun_Util::verify_array($options['exclude_invoices'], 'int');
+		}
+		if (isset($options['include'])) {
+			$this->includedAids = Billrun_Util::verify_array($options['include'], 'int');
+		}
+		if (!empty($options['exclude'])) {
+			$this->excludedAids = Billrun_Util::verify_array($options['exclude'], 'int');
+		}
+		if (isset($options['load_accounts'])) {
+			$this->shouldLoadAccounts = (bool) $options['load_accounts'];
 		}
 		if (isset($options['send_email'])) {
 			$this->sendEmail = $options['send_email'];
@@ -57,12 +81,21 @@ class Generator_BillrunToBill extends Billrun_Generator {
 
 	public function load() {
 		$this->billrunColl = Billrun_Factory::db()->billrunCollection();
-		$invoiceQuery = !empty($this->invoices) ? array('$in' => $this->invoices) : array('$exists' => 1);
+		$invoiceQuery = !is_null($this->invoices) ? array('$in' => $this->invoices) : array('$exists' => 1);
+		if (!empty($this->excludedInvoices)) {
+			$invoiceQuery['$nin'] = $this->excludedInvoices;
+		}
 		$query = array(
 			'billrun_key' => (string) $this->stamp,
 			'invoice_id' => $invoiceQuery,
 			'allow_bill' => ['$ne' => 0],
 		);
+		if (!is_null($this->includedAids)) {
+			$query['aid']['$in'] = $this->includedAids;
+		}
+		if (!empty($this->excludedAids)) {
+			$query['aid']['$nin'] = $this->excludedAids;
+		}
 		if (!empty($this->invoicing_days)) {
 			$query['invoicing_day'] = array('$in' => $this->invoicing_days);
 		}
@@ -82,7 +115,80 @@ class Generator_BillrunToBill extends Billrun_Generator {
 
 		Billrun_Factory::dispatcher()->trigger('afterGeneratorLoadData', array('generator' => $this));
 
-		$this->data = $invoices;
+		if ($this->shouldLoadAccounts) {
+			$this->data = $invoices;
+			$customersAids = [];
+			foreach($this->data as $invoice){
+				$customersAids[] = $invoice['aid'];
+			}
+			$this->loadInvoicesAccounts($customersAids);
+			return $this->data;
+		}
+
+		// invoices-only load (the main confirmation job) - keep only the fields
+		// required for creating the per-account child jobs
+		$this->data = [];
+		foreach ($invoices as $invoice) {
+			$this->data[] = [
+				'aid' => $invoice['aid'],
+				'billrun_key' => $invoice['billrun_key'],
+				'invoice_id' => $invoice['invoice_id'],
+			];
+		}
+		return $this->data;
+	}
+
+	/**
+	 * Setup the accounts (GAD) cache for the cycle confirmation flow, mirroring
+	 * Billrun_Aggregator_Customer::setupCycleCache - applied by the main confirmation job
+	 * before the accounts preload and by the generator before loading the invoices
+	 * accounts, so the preload writes and the child jobs reads share the same settings:
+	 * billrun.confirm.cache.gad.prefix  - cache namespace, empty (default) keeps the regular
+	 *   account cache prefix (subscribers.account.external_cache_prefix, default ext_acc_);
+	 *   configure it to separate the confirmation entries into their own namespace
+	 * billrun.confirm.cache.gad.enabled - defaults to subscribers.account.external_cache_enabled
+	 * billrun.confirm.cache.gad.ttl     - defaults to subscribers.account.external_cache_ttl
+	 * @return boolean the effective cache enabled state
+	 */
+	public static function setupConfirmationCache() {
+		$account = Billrun_Factory::account();
+		if (!in_array('Billrun_Subscriber_External_Cacheable', class_uses($account))) {
+			Billrun_Factory::log('Account class is not cacheable. not altering cache behavior.', Zend_Log::INFO);
+			return false;
+		}
+		$config = Billrun_Factory::config();
+		$prefix = $config->getConfigValue('billrun.confirm.cache.gad.prefix', '')
+			?: $config->getConfigValue('subscribers.account.external_cache_prefix', 'ext_acc_');
+		$account->setCachePrefix($prefix);
+		$enabled = (bool) $config->getConfigValue('billrun.confirm.cache.gad.enabled',
+			$config->getConfigValue('subscribers.account.external_cache_enabled', false));
+		$account->setCacheEnabled($enabled);
+		$account->setCachingTTL((int) $config->getConfigValue('billrun.confirm.cache.gad.ttl',
+			$config->getConfigValue('subscribers.account.external_cache_ttl', 300)));
+		return $enabled;
+	}
+
+	/**
+	 * Load the invoices accounts data (GAD) with a per-aid query, batched by the gad
+	 * limit. When the confirmation cache (setupConfirmationCache) is enabled, accounts
+	 * that were preloaded by the main confirmation job (or cached from the cycle GBA
+	 * run) are served from the cache, and only the missing ones are requested.
+	 * @param array $customersAids the loaded invoices aids
+	 */
+	protected function loadInvoicesAccounts($customersAids) {
+		$customersAids = array_values(array_unique($customersAids));
+		$this->accountsInArray = [];
+		if (empty($customersAids)) {
+			return;
+		}
+		$account = Billrun_Factory::account();
+		static::setupConfirmationCache();
+		$accounts = $account->loadAccountsForQueriesByAidsWithBatches($customersAids);
+		if (is_array($accounts)) {
+			foreach ($accounts as $account) {
+				$this->accountsInArray[$account['aid']] = $account;
+			}
+		}
 	}
 
 	public function generate() {
@@ -133,59 +239,12 @@ class Generator_BillrunToBill extends Billrun_Generator {
 	 * @param type $invoice
 	 */
 	public function createBillFromInvoice($invoice, $callback = FALSE) {
-		$bill =array(
-				'type' => 'inv',
-				'invoice_id' => $invoice['invoice_id'],
-				'aid' => $invoice['aid'],
-				'bill_unit' => Billrun_Util::getFieldVal($invoice['attributes']['bill_unit_id'], NULL),
-				'due_date' => $this->updateDueDate($invoice),
-				'charge' => ['not_before' => $this->updateChargeDate($invoice)],
-				'due' => $invoice['totals']['after_vat_rounded'],
-				'due_before_vat' => $invoice['totals']['before_vat'],
-				'customer_status' => 'open',//$invoice['attributes']['account_status'],
-				'payer_name' => $invoice['attributes']['lastname'] .' ' . $invoice['attributes']['firstname'],
-				'billrun_key' => $invoice['billrun_key'],
-				'amount' => abs($invoice['totals']['after_vat_rounded']),
-				'lastname' => $invoice['attributes']['lastname'],
-				'firstname' => $invoice['attributes']['firstname'],
-				'country_code' => Billrun_Util::getFieldVal($invoice['attributes']['country_code'], NULL),
-				'method'=> Billrun_Util::getFieldVal($invoice['attributes']['payment_method'], Billrun_Factory::config()->getConfigValue('PaymentGateways.payment_method')),
-				'bank_name' => Billrun_Util::getFieldVal($invoice['attributes']['payment_info']['bank_name'],null),
-				'BIC' => Billrun_Util::getFieldVal($invoice['attributes']['payment_info']['bic'],null),
-				'IBAN' => Billrun_Util::getFieldVal($invoice['attributes']['payment_info']['iban'],null),
-				'RUM' => Billrun_Util::getFieldVal($invoice['attributes']['payment_info']['rum'],null),
-				'urt' => new Mongodloid_Date(),
-				'invoice_date' => $invoice['invoice_date'],
-				'invoice_file' => isset($invoice['invoice_file']) ? $invoice['invoice_file'] : null,
-        'invoice_type' => isset($invoice['attributes']['invoice_type']) ? $invoice['attributes']['invoice_type'] : 'regular',
-				'paid' => '0',
-				'total_paid' => 0
-			);
-		if (!empty($invoice['note'])) {
-			$bill['note'] = $invoice['note'];
-		}
-		if (!empty($invoice['invoicing_day'])) {
-			$bill['invoicing_day'] = $invoice['invoicing_day'];
-		}
-		if (!empty($invoice['uf'])) {
-			$bill['uf'] = $invoice['uf'];
-		}
-		if ($bill['due'] < 0) {
-			$bill['left'] = $bill['amount'];
-		}
-		else {
-			$bill['left_to_pay'] = $bill['due'];
-			$bill['vatable_left_to_pay'] = $invoice['totals']['before_vat'];
-		}
-		if(!empty($invoice['attributes']['suspend_debit'])) {
-			$bill['suspend_debit'] = $invoice['attributes']['suspend_debit'];
-		}
+		$bill = Billrun_Bill::buildBaseBillFromInvoice($invoice, $this->updateDueDate($invoice), $this->updateChargeDate($invoice));
 		if (!empty($invoice['adjusted_from_invoices'])) {
 			$this->handleAdjustments($bill, $invoice['adjusted_from_invoices']);
 		}
 		
-		$account = Billrun_Factory::account();
-		$foreignData = $this->getForeignFields(array('account' => $account->loadAccountForQuery(['aid' => $invoice['aid']])));
+		$foreignData = $this->getForeignFields(array('account' => $this->accountsInArray[$invoice['aid']]));
 		$bill = array_merge_recursive($bill, $foreignData);
 		Billrun_Factory::log('Creating bill for '.$invoice['aid']. ' on billrun : '.$invoice['billrun_key'] . ' With invoice id : '. $invoice['invoice_id'],Zend_Log::DEBUG);
 		$invoice['confirmation_time'] = new MongoDate($this->confirmDate);
