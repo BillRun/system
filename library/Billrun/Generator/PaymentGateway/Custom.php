@@ -147,15 +147,15 @@ abstract class Billrun_Generator_PaymentGateway_Custom {
                 $this->logFile->updateLogFileField('errors', $message);
                 throw new Exception($message);
             }
-			if (!empty($dataField['save_to_bill'])) {
-				$this->billSavedFields[$dataField['name']] = $dataLine[$dataField['path']];
-			}
 			$dataLine[$dataField['path']] = $this->prepareLineForGenerate($dataLine[$dataField['path']], $dataField, $attributes);
+            Billrun_Factory::dispatcher()->trigger('afterPreparingCpfDataField', array(static::$type, $dataField, &$dataLine, &$attributes, $this, $params));
+			if (!empty($dataField['save_to_bill'])) {
+				$this->billSavedFields[$dataField['name']] = $dataLine[$dataField['path']]['value'];
+			}
             } catch(Exception $ex){
                 Billrun_Factory::log()->log($ex->getMessage(), Zend_Log::ERR);
                 continue;
-            }
-            Billrun_Factory::dispatcher()->trigger('afterPreparingCpfDataField', array(static::$type, $dataField, &$dataLine, &$attributes, $this, $params));
+            }  
         }
         if ($this->configByType['generator']['type'] == 'fixed' || $this->configByType['generator']['type'] == 'separator') {
             ksort($dataLine);
@@ -211,6 +211,25 @@ abstract class Billrun_Generator_PaymentGateway_Custom {
                 }
 
                 return $params[$field];
+
+            case 'original_payment_request':
+                if (static::$type !== 'reversals') {
+                    $message = "linked_entity 'original_payment_request' is only allowed for reversals file type (current type: " . static::$type . ")";
+                    $this->logFile->updateLogFileField('errors', $message);
+                    throw new Exception($message);
+                }
+                if (empty($params['_original_payment_request']) || !is_array($params['_original_payment_request'])) {
+                    $message = "Missing _original_payment_request context on cancelling bill - cannot resolve original_payment_request";
+                    $this->logFile->updateLogFileField('errors', $message);
+                    throw new Exception($message);
+                }
+                $value = Billrun_Util::getIn($params['_original_payment_request'], $field);
+                if (is_null($value)) {
+                    $message = "Field name $field does not exist under entity original_payment_request";
+                    Billrun_Factory::log($message, Zend_Log::ERR);
+                    $this->logFile->updateLogFileField('errors', $message);
+                }
+                return $value;
             default:
                 $message = "Unknown entity: " . $entity . ", as 'linked entity' in the config.";
                 $this->logFile->updateLogFileField('errors', $message);

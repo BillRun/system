@@ -398,7 +398,7 @@ export default {
       { id: 'payment_agreement.installments_num', type: 'number', title: 'Payments Agreement - Number of installments' },
       { id: 'payment_agreement.total_amount', type: 'number', title: 'Payments Agreement Total Amount' },
       { id: 'payment_agreement.first_due_date', type: 'datetime', title: 'Payments Agreement Current Installment Due Date' },
-      { id: 'generated_pg_file_log', type: 'string', title: 'Payment Gateway File ID' },
+      { id: 'log_stamp', type: 'string', title: 'Payment Gateway File ID' },
     ],
   },
   conditionsOperators: [

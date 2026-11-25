@@ -144,6 +144,13 @@ class Billrun_Generator_PaymentGateway_Xml {
             throw new Exception("Billrun_Generator_PaymentGateway_Xml: No common path was found. No generate was made.", Zend_Log::ALERT);
         }
         foreach($structuresArray as $segment => $data){
+            // Only data_structure requires a single repeated tag wrapper (it repeats per row).
+            // header_structure / trailer_structure are emitted once per file; they may contain
+            // multiple sibling sub-trees under the cross-segment commonPath
+            // (e.g. ISO20022 pain.007: <GrpHdr> AND <OrgnlGrpInf> as siblings under <CstmrPmtRvsl>).
+            if ($segment !== 'data_structure') {
+                continue;
+            }
             if((count($structuresArray[$segment]) !== 0) && ((!isset($returnedValue[$segment]) || (count($returnedValue[$segment]) == 0) || empty($returnedValue[$segment]['repeatedTag'])))){
                 throw new Exception($segment . " segment has paths, without repeated tag. No generate was made.", Zend_Log::ALERT);
             }
@@ -264,11 +271,14 @@ class Billrun_Generator_PaymentGateway_Xml {
     protected function pathAsArray($segment, $repeatedTag, $nodeIndex, $currentDataFieldIndex) {
         $path = $this->workingArray[$segment][$nodeIndex][$currentDataFieldIndex]['path'];
         $path = str_replace($this->commonPath, "", $path);
+        $path = ltrim($path, $this->pathDelimiter);
         $pathAsArray = explode($this->pathDelimiter, $path);
-        for ($i = 0; $i < count($pathAsArray); $i++) {
-            if ($pathAsArray[$i] == $repeatedTag) {
-                $pathAsArray = array_slice($pathAsArray, $i, NULL, TRUE);
-                break;
+        if (!empty($repeatedTag)) {
+            for ($i = 0; $i < count($pathAsArray); $i++) {
+                if ($pathAsArray[$i] == $repeatedTag) {
+                    $pathAsArray = array_slice($pathAsArray, $i, NULL, TRUE);
+                    break;
+                }
             }
         }
         return $pathAsArray;
