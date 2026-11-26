@@ -26,6 +26,7 @@ class EntityFields extends Component {
     errors: PropTypes.instanceOf(Immutable.Map),
     highlightParams: PropTypes.instanceOf(Immutable.List),
     fieldsFilter: PropTypes.func,
+    defaultHiddenFields: PropTypes.instanceOf(Immutable.List),
     editable: PropTypes.bool,
     isPlaysEnabled: PropTypes.bool,
     onChangeField: PropTypes.func,
@@ -39,6 +40,7 @@ class EntityFields extends Component {
     errors: Immutable.Map(),
     highlightParams: null,
     fieldsFilter: null,
+    defaultHiddenFields: Immutable.List(),
     editable: true,
     isPlaysEnabled: false,
     onChangeField: () => {},
@@ -117,12 +119,14 @@ class EntityFields extends Component {
     this.props.onChangeField(path, undefined);
   }
 
-  filterPrintableFields = field => (
-    field.get('display', false) !== false
+  filterPrintableFields = field => {
+    const { defaultHiddenFields } = this.props;
+    return !defaultHiddenFields.includes(field.get('field_name', ''))
+    && field.get('display', false) !== false
     // && field.get('editable', false) !== false
     && field.get('field_name', '') !== 'tariff_category'
     && field.get('field_name', '') !== 'play'
-  );
+  } 
 
   filterParamsFields = (field) => {
     const { entity } = this.props;
@@ -190,16 +194,15 @@ class EntityFields extends Component {
       const menuItemClass = classNames({
         'disable-label': !highlight,
       });
-      const onSelect = () => { this.onAddParam(option.value); };
       return (
-        <Dropdown.Item key={option.value} eventKey={option.value} onSelect={onSelect}>
+        <Dropdown.Item key={option.value} eventKey={option.value}>
           <span className={menuItemClass}>{option.label}</span>
         </Dropdown.Item>
       );
     });
     return (
       <InputGroupButton>
-        <DropdownButton id="add-param-input" title="Add parameter" className="btn-xs">
+        <DropdownButton id="add-param-input" title="Add parameter" className="btn-xs" onSelect={this.onAddParam}>
           { menuItems }
         </DropdownButton>
       </InputGroupButton>

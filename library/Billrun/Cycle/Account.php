@@ -13,18 +13,19 @@
  * @since    5.2
  */
 class Billrun_Cycle_Account extends Billrun_Cycle_Common {
-	
+
 	/**
-	 * 
+	 *
 	 * @var Billrun_Cycle_Account_Invoice
 	 */
 	protected $invoice;
-	
+
 	/**
 	 * Hold all the discounts that are  applied to the account.
 	 * @var array
 	 */
 	protected $discounts= array();
+	public $revisions;
 
 
 	/**
@@ -33,14 +34,14 @@ class Billrun_Cycle_Account extends Billrun_Cycle_Common {
 	 */
 	public function aggregate($data = array()) {
 		Billrun_Factory::log("Subscriber records to aggregate: " . count($this->records));
-		
+
 		$results = parent::aggregate();
-		
+
 		Billrun_Factory::log("Account aggregated " . count($results) . ' subscriber records.');
-		
+
 		return $results;
 	}
-	
+
 	/**
 	 * Write the invoice to the Billrun collection
 	 */
@@ -58,7 +59,7 @@ class Billrun_Cycle_Account extends Billrun_Cycle_Common {
 		$this->invoice->updateTotals();
 		$this->invoice->close($min_id, $isFake, $customCollName);
 	}
-	
+
 	public function addConfigurableData() {
 		$this->invoice->addConfigurableData();
 	}
@@ -105,7 +106,28 @@ class Billrun_Cycle_Account extends Billrun_Cycle_Common {
 				$subscribersRevisions[$revSid] = $subRevisions;
 			}
 		}
-		$dm = new Billrun_DiscountManager($accountRevs, $subscribersRevisions, $this->cycleAggregator->getCycle());
+		$params = [];
+		if ($this->hasUpfrontLines($flatLines)) {
+			// BRCD-5421 - upfront plan lines are discounted over the next (upfront paid) cycle -
+			// build its revisions as well, for the next cycle eligibility
+			$upfrontCycle = Billrun_Plans_Charge_Upfront::getUpfrontCycle($this->cycleAggregator->getCycle());
+			$upfrontSubscribersRevisions = [];
+			foreach ($this->revisions as $revSid => $subscriberRevArr) {
+				$subRevisions = [];
+				foreach ($subscriberRevArr as $subscriberRev) {
+					if($subscriberRev['sid'] == 0) {
+						continue;
+					}
+					$subRevisions = array_merge( $subRevisions,
+								self::expandSubRevisions($subscriberRev, $upfrontCycle->start(), $upfrontCycle->end(), $services) );
+				}
+				if(!empty($subRevisions)) {
+					$upfrontSubscribersRevisions[$revSid] = $subRevisions;
+				}
+			}
+			$params['upfront_subscribers_revisions'] = $upfrontSubscribersRevisions;
+		}
+		$dm = new Billrun_DiscountManager($accountRevs, $subscribersRevisions, $this->cycleAggregator->getCycle(), $params);
 		$this->discounts = $dm->generateCdrs($flatLines);
 		foreach ($this->discounts as &$cdr) {
 			$cdr = is_array($cdr) ? new Mongodloid_Entity($cdr) : $cdr;
@@ -114,6 +136,21 @@ class Billrun_Cycle_Account extends Billrun_Cycle_Common {
 	}
 
 	//---------------------------------- Protected ------------------------------------
+
+	/**
+	 * Does the account have upfront plan lines in the current run? (BRCD-5421)
+	 * @param array $flatLines
+	 * @return boolean
+	 */
+	protected function hasUpfrontLines($flatLines) {
+		foreach ($flatLines as $flatLine) {
+			if (!empty($flatLine['is_upfront'])) {
+				return true;
+			}
+		}
+		return false;
+	}
+
 	/**
 	 * Break revision to sub-revisions  based on changes in dated fields such as services / plans
 	 */
@@ -123,7 +160,12 @@ class Billrun_Cycle_Account extends Billrun_Cycle_Common {
 		$subRevCopyFields = Billrun_Factory::config()->getConfigValue('billrun.subscriber.sub_revision_fields_to_copy',['plan','plan_activation','plan_deactivation']);
 		$revision['from'] = max($minFrom,$revision['from']);
 		$revision['to'] = min($maxTo,$revision['to']);
-		$subRevisionsFields = Billrun_Factory::config()->getConfigValue('billrun.subscriber.sub_revision_fields',['services','plans']);	
+
+		// Filter out invalid  revisions  and  revisions in future cycles
+ 		if ($revision['from'] >= $revision['to']) {
+			return [];
+		}
+		$subRevisionsFields = Billrun_Factory::config()->getConfigValue('billrun.subscriber.sub_revision_fields',['services','plans']);
 		$allFroms = call_user_func_array('array_merge', array_map(function($v) use ($revision) {
 									return isset ($revision[$v]) 	? array_map(function ($iv) { return $iv->sec;}, array_column($revision[$v], 'from'))
 																	: [];
@@ -345,9 +387,9 @@ class Billrun_Cycle_Account extends Billrun_Cycle_Common {
 
 		$aggregatableRecords = array();
 		$accountRevisions = $subscribers[0] ?? [];
-		usort($accountRevisions,function($a,$b){ return  $b['from'] - $a['from'];});
+		usort($accountRevisions,function($a,$b){ return  $b['from']->sec - $a['from']->sec;});
 		foreach ($subscribers as $sid => $subscriberList) {
-			usort($subscriberList,function($a,$b){ return  $a['from'] - $b['from'];});
+			usort($subscriberList,function($a,$b){ return  $a['from']->sec - $b['from']->sec;});
 			Billrun_Factory::log("Constructing records for sid " . $sid);
 			Billrun_Factory::dispatcher()->trigger('beforeConstructSubscriber',[&$data, &$subscriberList, &$invoiceData, $subsCount, $this]);
 			$aggregatableRecords[] = $this->constructSubscriber($subscriberList, $invoiceData, $subsCount, reset($accountRevisions));
@@ -386,7 +428,7 @@ class Billrun_Cycle_Account extends Billrun_Cycle_Common {
 
 		return $cycleSub;
 	}
-	
+
 	protected function getLineStump(array $subscriber, Billrun_DataTypes_CycleTime $cycle) {
 		$flatEntry = array(
 			'aid' => intval($subscriber['aid']),
@@ -397,15 +439,15 @@ class Billrun_Cycle_Account extends Billrun_Cycle_Common {
 			'usaget' => 'flat',
 			'urt' => new Mongodloid_Date($cycle->getFlatsTime()),
 		);
-		
+
 		return $flatEntry;
 	}
 
 	//--------------------------------------------------
-	
+
 	public function save() {
 		$this->invoice->save();
 	}
-		
-	
+
+
 }
