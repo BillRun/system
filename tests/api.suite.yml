@@ -7,6 +7,7 @@ modules:
         - \Helper\Api
         - \Helper\BillRunAPI
         - \Helper\RealTimeApiHelper
+        - \Helper\Teldas
         - \Helper\TestHelper
         - \Helper\LogChecker
         - \Helper\Aggregate
@@ -26,4 +27,4 @@ modules:
         PhpBrowser:
             url: http://web
             curl:
-                CURLOPT_TIMEOUT: 180
+                CURLOPT_TIMEOUT: 600

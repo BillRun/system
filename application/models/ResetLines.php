@@ -46,7 +46,6 @@ class ResetLinesModel {
 	 * @var array
 	 */
 	protected $balanceSubstract = [];
-	
     protected $balanceAlreadyUpdated = [];
 
 	/**
@@ -356,7 +355,7 @@ class ResetLinesModel {
                                 'calc_name' => false,
                                 'calc_time' => false,
                                 'skip_fraud' => true,
-            'reset_query_hash' => key($this->conditions[$line['aid']])
+			'reset_query_hash' => key($this->conditions[$line['aid']] ?? [])
                         );
 			$this->aggregateLineUsage($line);
         Billrun_Factory::log("after aggregateLineUsage", Zend_Log::DEBUG);
@@ -797,6 +796,7 @@ class ResetLinesModel {
         if (!empty($this->aids) && !empty($this->billrun_key)) {
             foreach ($this->stampsByAidAndSid as $aid => $sids) {
                 foreach ($sids as $sid => $stamps) {
+                    Billrun_Factory::dispatcher()->trigger('beforeRebalanceBalanceTx2Stamps', array(&$stamps, $aid, $sid, $this));
                     $query = array(
                         'aid' => $aid,
                         'sid' => $sid
@@ -857,6 +857,10 @@ class ResetLinesModel {
 			Billrun_Util::increaseIn($this->balanceSubstract, [$line['aid'], $line['sid'], $billrunKey, 'totals', $line['usaget'], 'cost'], $line['aprice']);
 			Billrun_Util::increaseIn($this->balanceSubstract, [$line['aid'], $line['sid'], $billrunKey, 'totals', $line['usaget'], 'count'], 1);
 			Billrun_Util::increaseIn($this->balanceSubstract, [$line['aid'], $line['sid'], $billrunKey, 'cost'], $line['aprice']);
+			if (isset($line['final_charge'])) {
+				Billrun_Util::increaseIn($this->balanceSubstract, [$line['aid'], $line['sid'], $billrunKey, 'totals', $line['usaget'], 'cost_with_tax'], $line['final_charge']);
+				Billrun_Util::increaseIn($this->balanceSubstract, [$line['aid'], $line['sid'], $billrunKey, 'cost_with_tax'], $line['final_charge']);
+			}
 		}
 	}
 
@@ -914,7 +918,7 @@ class ResetLinesModel {
 		return !empty($ret) ? $ret : false;
 	}
 
-	protected function buildUpdateBalance($balance, $volumeToSubstract, $totalsUsage = array(), $balanceCost = 0) {
+	protected function buildUpdateBalance($balance, $volumeToSubstract, $totalsUsage = array(), $balanceCost = 0, $balanceCostWithTax = 0) {
 		$isMainBlalance = isset($balance['balance']['totals']);
 		$update = array();
 		foreach ($volumeToSubstract as $group => $usaget) {
@@ -945,10 +949,16 @@ class ResetLinesModel {
 				if (isset($usage['cost'])) {
 					$update['$set']['balance.totals.' . $usageType . '.cost'] = $balance['balance']['totals'][$usageType]['cost'] - $usage['cost'];
 				}
+				if (isset($usage['cost_with_tax'])) {
+					$update['$set']['balance.totals.' . $usageType . '.cost_with_tax'] = ($balance['balance']['totals'][$usageType]['cost_with_tax'] ?? 0) - $usage['cost_with_tax'];
+				}
 				if (isset($usage['count'])) {
 					$update['$set']['balance.totals.' . $usageType . '.count'] = $balance['balance']['totals'][$usageType]['count'] - $usage['count'];
 				}
 				$update['$set']['balance.cost'] = $balance['balance']['cost'] - $balanceCost;
+				if ($balanceCostWithTax > 0) {
+					$update['$set']['balance.cost_with_tax'] = ($balance['balance']['cost_with_tax'] ?? 0) - $balanceCostWithTax;
+				}
 				if (isset($usage['out_group'])) {
 					$update['$set']['balance.totals.' . $usageType . '.out_group.usagev'] = $balance['balance']['totals'][$usageType]['out_group']['usagev'] - $usage['out_group']['usage'];
 				}
@@ -987,6 +997,8 @@ class ResetLinesModel {
 						'_id' => new Mongodloid_Id($balanceId),
 					);
                     $stamps = array_merge($this->stampsToRecoverByAidAndSid[$balanceToUpdate['aid']][$balanceToUpdate['sid']] ?? [], $this->stampsByAidAndSid[$balanceToUpdate['aid']][$balanceToUpdate['sid']] ?? []);
+                    // a plugin can change the tx2 stamps of the balance (e.g. none - no "subtract once" guard)
+                    Billrun_Factory::dispatcher()->trigger('beforeRebalanceBalanceTx2Stamps', array(&$stamps, $balanceToUpdate['aid'], $balanceToUpdate['sid'], $this));
                     foreach ($stamps as $stamp) {
                         $query['tx2.' . $stamp] = array('$exists' => false);
                         $updateData['$set']['tx2.' . $stamp] = true;
@@ -1030,7 +1042,8 @@ class ResetLinesModel {
 						$groups = !empty($usage['groups']) ? $usage['groups'] : array();
 						$totals = !empty($usage['totals']) ? $usage['totals'] : array();
 						$cost = !empty($usage['cost']) ? $usage['cost'] : 0;
-						$updateData = $this->buildUpdateBalance($balanceToUpdate, $groups, $totals, $cost);
+						$costWithTax = !empty($usage['cost_with_tax']) ? $usage['cost_with_tax'] : 0;
+						$updateData = $this->buildUpdateBalance($balanceToUpdate, $groups, $totals, $cost, $costWithTax);
 						if (empty($updateData)) {
 							continue;
 						}
@@ -1038,6 +1051,8 @@ class ResetLinesModel {
 							'_id' => $balanceToUpdate['_id'],
 						);
                         $stamps = array_merge($this->stampsToRecoverByAidAndSid[$balanceToUpdate['aid']][$balanceToUpdate['sid']] ?? [], $this->stampsByAidAndSid[$balanceToUpdate['aid']][$balanceToUpdate['sid']] ?? []);
+                        // a plugin can change the tx2 stamps of the balance (e.g. none - no "subtract once" guard)
+                        Billrun_Factory::dispatcher()->trigger('beforeRebalanceBalanceTx2Stamps', array(&$stamps, $balanceToUpdate['aid'], $balanceToUpdate['sid'], $this));
                         foreach ($stamps as $stamp) {
                             $query['tx2.' . $stamp] = array('$exists' => false);
                             $updateData['$set']['tx2.' . $stamp] = true;
