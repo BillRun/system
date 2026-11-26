@@ -349,10 +349,12 @@ class Billrun_Calculator_Row_Customerpricing extends Billrun_Calculator_Row {
 			return $pricingData;
 		}
 		$balance_id = (string) $this->balance->getId();
+		$usageToAddToMainBalanceTotals = $this->getUsageToAddToMainBalanceTotals($pricingData);
 		if (!isset($pricingData['arategroups'][$balance_id]) && (
 				(isset($pricingData['over_group']) && $pricingData['over_group']) || 
 				(isset($pricingData['out_group']) && $pricingData['out_group']) ||
-				(isset($pricingData['counter_group']) && $pricingData['counter_group'])
+				(isset($pricingData['counter_group']) && $pricingData['counter_group']) ||
+				$usageToAddToMainBalanceTotals !== false
 			)) {
 			if (empty($this->balance)) {
 				$balance = $this->getBalance();
@@ -364,7 +366,7 @@ class Billrun_Calculator_Row_Customerpricing extends Billrun_Calculator_Row {
 			unset($balancePricingData['arategroups']);
 			Billrun_Factory::log("Updating balance " . $balance_id . " of subscriber " . $this->row['sid'], Zend_Log::DEBUG);
 			$notInGroupVolume = $balancePricingData['out_group'] ?? ($balancePricingData['over_group'] ?? 0);
-			list($query, $update) = $this->balance->buildBalanceUpdateQuery($balancePricingData, $this->row, $notInGroupVolume);
+			list($query, $update) = $this->balance->buildBalanceUpdateQuery($balancePricingData, $this->row, $notInGroupVolume + $usageToAddToMainBalanceTotals);
 			Billrun_Factory::dispatcher()->trigger('beforeCommitSubscriberBalance', array(&$this->row, &$pricingData, &$query, &$update, $rate, $this, $this->balance));
 			$ret = $this->balance->update($query, $update);
 			if ($ret === FALSE) {
@@ -408,6 +410,11 @@ class Billrun_Calculator_Row_Customerpricing extends Billrun_Calculator_Row {
 				$balance_id = $balance->getId();
 				Billrun_Factory::log("Updating balance " . $balance_id . " of subscriber " . $this->row['sid'], Zend_Log::DEBUG);
 				list($query, $update) = $balance->buildBalanceUpdateQuery($balancePricingData, $this->row, $volume);
+				// this runs only when a group on the main balance gave free usage on the row.
+				// once the balance per group is active (see isBalancePerIncludedOrSharedGroupActive), that is only a group of the plan itself, which is almost never used.
+				if ($usageToAddToMainBalanceTotals && (string) $balance_id == (string) $this->balance->getId()) {
+					$update['$inc']['balance.totals.' . $balance->getBalanceTotalsKey($balancePricingData) . '.usagev'] += $usageToAddToMainBalanceTotals;
+				}
 
 				Billrun_Factory::dispatcher()->trigger('beforeCommitSubscriberBalance', array(&$this->row, &$balancePricingData, &$query, &$update, $rate, $this, $balance));
 				$ret = $balance->update($query, $update);
@@ -701,6 +708,7 @@ class Billrun_Calculator_Row_Customerpricing extends Billrun_Calculator_Row {
 	protected function usageLeftInServicesGroups($rate, $usageType, $services, $required, &$arategroups) {
 		$keyRequired = key($required);
 		$valueRequired = current($required);
+		$balancesGroupsUsed = []; // the groups that services of the row already used, by balance
 		foreach ($services as $key => $service) {
 			if ($valueRequired < 0) {
 				break;
@@ -714,6 +722,16 @@ class Billrun_Calculator_Row_Customerpricing extends Billrun_Calculator_Row {
 			foreach ($serviceGroups as $serviceGroup) {
 				$relatedBalance = $this->getRelatedBalance($service, $serviceGroup, $key, $rate, $usageType);
 				$balance = $relatedBalance['balance'];
+				// a service that the subscriber has more than once and uses one balance (i.e. an account shared group) is counted once
+				$balanceGroupKey = (string) $balance->getId() . '.' . $serviceGroup;
+				if ($this->isBalancePerIncludedOrSharedGroupActive() && isset($balancesGroupsUsed[$balanceGroupKey])) {
+					continue;
+				}
+				$balancesGroupsUsed[$balanceGroupKey] = true;
+				// the usage that a plan included service gives from a balance of its own, and not from the plan balance as before, is still counted in the totals of the plan balance.
+				// the usage of an account shared group is not, as it was on the account balance before as well.
+				// a service of a custom period, and a row from before the balance per group is active, do not need it as well: their balance is not changed (isIncludedOrSharedGroupBalance is false)
+				$addToMainBalanceTotalsMark = ($service->get('plan_included') && !$relatedBalance['isGroupShared'] && $relatedBalance['isIncludedOrSharedGroupBalance']) ? ['add_to_main_balance_totals' => true] : [];
 				$isGroupShared = $relatedBalance['isGroupShared'];
 				$isGroupQuantityAffected = $relatedBalance['isGroupQuantityAffected'];
 				if (!$isGroupShared || ($isGroupShared && $service->isGroupAccountPool($serviceGroup))) {
@@ -748,7 +766,7 @@ class Billrun_Calculator_Row_Customerpricing extends Billrun_Calculator_Row {
 						'left' => $value - $valueRequired,
 						'total' => $service->getGroupVolume($balanceType == 'cost' ? 'cost' : $usageType, $this->row['aid'], $serviceGroup, null, $serviceQuantity, $serviceMaximumQuantity),
 						'balance' => $balance,
-					);
+					) + $addToMainBalanceTotalsMark;
 					$this->servicesUsed[] = $service;
 					return array($keyRequired => 0);
 				}
@@ -758,7 +776,7 @@ class Billrun_Calculator_Row_Customerpricing extends Billrun_Calculator_Row {
 					'left' => 0,
 					'total' => $service->getGroupVolume($balanceType == 'cost' ? 'cost' : $usageType, $this->row['aid'], $serviceGroup, null, $serviceQuantity, $serviceMaximumQuantity),
 					'balance' => $balance,
-				);
+				) + $addToMainBalanceTotalsMark;
 				if ($keyRequired != $balanceType) {
 					$valueRequired -= $comparedValue;
 				} else {
@@ -770,6 +788,38 @@ class Billrun_Calculator_Row_Customerpricing extends Billrun_Calculator_Row {
 		return array($keyRequired => $valueRequired); // volume/cost left to charge
 	}
 	
+	/**
+	 * check if on the row an account shared group and a group of a service that is included in the plan use a balance
+	 * of their own (a balance of one group of one service), and not the account balance / the plan balance together with the groups of other services.
+	 * it starts from the first billing cycle that begins after the configured date (the date of the migration), so the balance of the cycle of that date and of the cycles before it stay as they are.
+	 * 
+	 * @return boolean
+	 */
+	protected function isBalancePerIncludedOrSharedGroupActive() {
+		$fromDate = Billrun_Factory::config()->getConfigValue('customerPricing.calculator.serviceGroupBalanceFromDate', '');
+		return !empty($fromDate) && Billrun_Billingcycle::getBillrunStartTimeByDate(date('Y-m-d H:i:s', $this->row['urt']->sec)) >= strtotime($fromDate);
+	}
+
+	/**
+	 * get the usage of the row that services that are included in the plan gave from a balance of their own.
+	 * that usage is still counted in the totals of the plan balance, the same as when those services used the plan balance.
+	 * 
+	 * @param array $pricingData the pricing data of the row
+	 * 
+	 * @return mixed the usage, false if no such service was used
+	 */
+	protected function getUsageToAddToMainBalanceTotals($pricingData) {
+		$usage = false;
+		foreach ($pricingData['arategroups'] ?? [] as $balanceGroups) {
+			foreach ($balanceGroups as $group) {
+				if (!empty($group['add_to_main_balance_totals'])) {
+					$usage += $group['usagev'] ?? 0;
+				}
+			}
+		}
+		return $usage;
+	}
+
 	protected function getRelatedBalance($service, $serviceGroup, $serviceKey, $rate, $usageType) {
 		$serviceSettings = array(
 			'service_name' => $service->getName(),
@@ -779,8 +829,15 @@ class Billrun_Calculator_Row_Customerpricing extends Billrun_Calculator_Row {
 		);
 		$isGroupShared = $service->isGroupAccountShared($rate, $usageType, $serviceGroup);
 		$isGroupQuantityAffected = $service->isGroupQuantityAffected($serviceGroup);
+		$isIncludedOrSharedGroupBalance = $this->isBalancePerIncludedOrSharedGroupActive() && $serviceSettings['balance_period'] == 'default' && ($isGroupShared || $service->get('plan_included'));
 		// pre-check if need to switch to other balance with the new service
-		if ($isGroupShared && $this->balance['sid'] != 0) { // if need to switch to shared balance (from plan)
+		if ($isIncludedOrSharedGroupBalance) { // a balance of one group of the service, that is found by the names of the service and of the group
+			$instanceOptions = array_merge($this->row->getRawData(), $serviceSettings);
+			$instanceOptions['balance_db_refresh'] = true;
+			$instanceOptions['sid'] = $isGroupShared ? 0 : $this->row['sid'];
+			$instanceOptions['group_name'] = $serviceGroup;
+			$balance = Billrun_Balance::getInstance($instanceOptions);
+		} else if ($isGroupShared && $this->balance['sid'] != 0) { // if need to switch to shared balance (from plan)
 			$instanceOptions = array_merge($this->row->getRawData(), array('granted_usagev' => $this->granted_volume, 'granted_cost' => $this->granted_cost), $serviceSettings);
 			$instanceOptions['balance_db_refresh'] = true;
 			$instanceOptions['sid'] = 0;
@@ -809,6 +866,7 @@ class Billrun_Calculator_Row_Customerpricing extends Billrun_Calculator_Row {
 			'balance' => $balance,
 			'isGroupShared' => $isGroupShared,
 			'isGroupQuantityAffected' => $isGroupQuantityAffected,
+			'isIncludedOrSharedGroupBalance' => $isIncludedOrSharedGroupBalance,
 		];
 	}
 

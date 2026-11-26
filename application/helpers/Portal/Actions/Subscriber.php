@@ -176,7 +176,8 @@ class Portal_Actions_Subscriber extends Portal_Actions {
 			foreach ($service['include'][$container] as $serviceGroupName => &$serviceGroup) {
 				$serviceGroupName = $serviceGroup['key'] ?? $serviceGroupName; // a products group entry holds its key
 				foreach ($balances as $balance) {
-					if (isset($balance['balance']['groups'][$serviceGroupName])) {
+					$isBalanceOfOtherService = isset($balance['service_name']) && $balance['service_name'] != $service['name'];
+					if (!$isBalanceOfOtherService && isset($balance['balance']['groups'][$serviceGroupName])) {
 						$serviceGroup['usage']['used'] = $balance['balance']['groups'][$serviceGroupName]['usagev'];
 						$serviceGroup['usage']['total'] = (isset($serviceGroup['value']) && $serviceGroup['value'] == 'UNLIMITED') ? 'UNLIMITED' : $balance['balance']['groups'][$serviceGroupName]['total'];
 						break;
