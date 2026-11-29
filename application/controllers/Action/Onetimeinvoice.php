@@ -367,6 +367,9 @@ class OnetimeinvoiceAction extends ApiAction {
 
 	protected function processCDRs($inputCdrs, $oneTimeStamp, $inMemory = false) {
 		$processedCdrs = [];
+		if (!$this->validateNoIdenticalCdrs($inputCdrs)) {
+			return false;
+		}
 		//Verify the cdrs data
 		foreach ($inputCdrs as &$cdr) {
 			if ($this->aid != $cdr['aid']) {
@@ -384,6 +387,25 @@ class OnetimeinvoiceAction extends ApiAction {
 		}
 
 		return $processedCdrs;
+	}
+
+	/**
+	 * Identical CDRs in the same request get the same stamp, so only one of them would be saved as a line.
+	 * Fail the request (before any line is saved) instead of silently invoicing less than was requested.
+	 * Not relevant when duplicate credit CDRs are allowed, as every CDR gets a unique stamp.
+	 *
+	 * @param array $inputCdrs the CDRs received in the request
+	 * @return boolean true if the request has no identical CDRs
+	 */
+	protected function validateNoIdenticalCdrs($inputCdrs) {
+		if (Billrun_Factory::config()->getConfigValue('billrun.immediate_invoice.allow_duplicate_credit_cdrs', 0)) {
+			return true;
+		}
+		if (count(array_unique(array_map('serialize', $inputCdrs))) != count($inputCdrs)) {
+			$this->setError('The request contains identical CDRs - every CDR in a one time invoice request must be unique');
+			return false;
+		}
+		return true;
 	}
 
 	/**
