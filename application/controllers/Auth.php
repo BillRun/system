@@ -53,6 +53,8 @@ class AuthController extends ApiController {
                         'type' => $protocol,
                         'label' => isset($provider['label']) ? $provider['label'] : $protocol,
                         'name' => isset($provider['name']) ? $provider['name'] : uniqid($protocol . '_'),
+                        // credentials: username/password posted to BillRun, redirect: browser goes to the identity provider
+                        'flow' => in_array(strtolower($protocol), ['internal', 'ldap']) ? 'credentials' : 'redirect',
                     ];
                 }
             }

@@ -3,7 +3,7 @@ FROM php:8.5-fpm
 
 RUN apt-get update && apt-get install -y \
         wget  \
-		libpng-dev zlib1g-dev libzip-dev libgmp-dev  \
+		libpng-dev zlib1g-dev libzip-dev libgmp-dev libldap2-dev  \
                 libssl-dev unzip \
                 openjdk-21-jre-headless \
                 python3-pip libpango-1.0-0 libpangoft2-1.0-0 shared-mime-info \
@@ -11,7 +11,7 @@ RUN apt-get update && apt-get install -y \
     && pecl install mongodb-2.5.5 \
     && pecl install xdebug-3.5.3 \
     && docker-php-ext-enable yaf mongodb xdebug \
-    && docker-php-ext-install pcntl bcmath gd zip sockets gmp \
+    && docker-php-ext-install pcntl bcmath gd zip sockets gmp ldap \
     && pip3 install --break-system-packages 'weasyprint>=62'
 
 RUN  wget 'https://github.com/wkhtmltopdf/packaging/releases/download/0.12.6.1-3/wkhtmltox_0.12.6.1-3.bookworm_amd64.deb' \
@@ -23,7 +23,7 @@ RUN docker-php-ext-configure pcntl --enable-pcntl \
     && docker-php-ext-install pcntl
 
 RUN wget -O /tmp/jsignpdf.zip \
-        'https://repo1.maven.org/maven2/com/github/kwart/jsign/jsignpdf-distribution/3.2.1/jsignpdf-distribution-3.2.1-minimal.zip' \
+        'https://repo1.maven.org/maven2/com/github/kwart/jsign/jsignpdf-distribution/3.1.0/jsignpdf-distribution-3.1.0-minimal.zip' \
     && unzip /tmp/jsignpdf.zip -d /opt \
     && rm -f /tmp/jsignpdf.zip
 

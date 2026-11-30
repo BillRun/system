@@ -9,6 +9,7 @@ RUN apt-get update && \
         unzip openjdk-21-jre-headless \
         libssl-dev pkg-config openssl \
         libmemcached-dev \
+        libldap2-dev \
         nginx supervisor \
         gettext-base \
         procps \
