@@ -123,13 +123,66 @@ class Billrun_ActionManagers_Realtime_Responder_Realtime_Base extends Billrun_Ac
 			return 0;
 		}
 		
-		$left = $arategroups[count($arategroups)-1]['left'] ?? 0;
+		$lastGroup = $arategroups[count($arategroups)-1];
+		$left = $lastGroup['left'] ?? 0;
 		// require to support minimum
 		if ($left <= 0) {
 			return 0;
 		}
-		
+
+		if (isset($lastGroup['cost'])) { // monetary group - left is money, convert it to volume
+			$left = $this->getVolumeByCost($left);
+			if ($left <= 0) {
+				return 0;
+			}
+		}
+
 		return $this->getConfigGrantedVol($left);
+	}
+
+	/**
+	 * method to convert monetary value to volume by the row rate, plan & services
+	 *
+	 * @param float $cost the monetary value
+	 *
+	 * @return int the volume the cost can cover
+	 */
+	protected function getVolumeByCost($cost) {
+		if (empty($this->row['arate'])) {
+			return 0;
+		}
+		$rate = Billrun_Rates_Util::getRateByRef($this->row['arate']);
+		if (empty($rate) || $rate->isEmpty()) {
+			return 0;
+		}
+		$time = $this->row['urt']->sec ?? time();
+		$services = $this->loadRowServices($time);
+		$maxUsage = $this->getConfigGrantedVol();
+		return Billrun_Rates_Util::getVolumeByRate($rate, $this->row['usaget'], $cost, $this->row['plan'] ?? null, $services, 0, 0, 0, $time, $maxUsage);
+	}
+
+	/**
+	 * load the row subscriber services objects (used for rate override)
+	 *
+	 * @param int $time unix timestamp of effective datetime
+	 *
+	 * @return array of services objects
+	 */
+	protected function loadRowServices($time) {
+		$ret = array();
+		foreach ($this->row['services_data'] ?? [] as $service) {
+			$serviceSettings = array(
+				'name' => $service['name'] ?? $service,
+				'time' => $time,
+			);
+			if (isset($service['from']->sec)) {
+				$serviceSettings['service_start_date'] = $service['from']->sec;
+			}
+			if ($serviceObject = Billrun_Factory::service($serviceSettings)) {
+				$ret[] = $serviceObject;
+			}
+		}
+		return $ret;
 	}
 	
 	protected function getConfigGrantedVol($left = null) {
