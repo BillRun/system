@@ -234,7 +234,7 @@ class Reversals extends Component {
 
     this.props.dispatch(showConfirmModal({
       message:
-        `Do you really want to reverse all the ${count} transactions? This action cannot be undone.`,
+        `Do you really want to reverse all ${count} transactions? This action cannot be undone.`,
       labelOk: `Reverse ${count} transactions`,
       labelCancel: 'Cancel',
       onOk: () => this.createReversals(
@@ -782,6 +782,7 @@ class Reversals extends Component {
           <EntityList
             entityKey="reversalCandidateBills"
             forceRefetchItems={true}
+            showPanelHeader={false}
             itemType="reversal_candidate_bill"
             itemsType="reversal_candidate_bills"
             collection="bills"
@@ -790,11 +791,6 @@ class Reversals extends Component {
             baseFilter={baseFilter}
             tableFields={this.getTransactionsTableFields()}
             projectFields={this.getTransactionsProjectFields()}
-            listActions={[
-              {
-                type: 'refresh',
-              },
-            ]}
             actions={[
               {
                 type: 'mark-reversal',
@@ -832,7 +828,11 @@ class Reversals extends Component {
   };
 
   renderCreateModal = () => {
-    const { showCreateModal, modalView } = this.state;
+    const {
+      showCreateModal,
+      modalView,
+      selectedFile,
+    } = this.state;
 
     return (
       <Modal
@@ -863,7 +863,10 @@ class Reversals extends Component {
 
             {modalView === 'files'
               ? 'Create Reversals File'
-              : 'Reverse Specific Transactions'}
+              : `Reverse Specific Transactions from ${selectedFile.get(
+                'file_name',
+                ''
+              )}`}
           </h4>
         </div>
 
