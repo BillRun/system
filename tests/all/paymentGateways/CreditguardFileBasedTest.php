@@ -23,6 +23,16 @@ class CreditguardFileBasedTest extends \Codeception\Test\Unit
         $this->configModel = new ConfigModel();
         $this->tester->cleanDB();
         $this->insertCreditGuardFileBasedSettings();
+
+    }
+
+    protected function _after()
+    {
+        // Billrun_Base::getInstance caches the generator by its args, so without a
+        // reset every test in this class would reuse the previous test's generator
+        // instance (this class runs the generator in-process, not via CLI) - with
+        // its stale aggregate cursor, cached file name and accumulated counters.
+        $this->tester->resetBillrunInstances();
     }
 
     /**

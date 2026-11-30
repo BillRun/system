@@ -38,6 +38,7 @@ db.log.createIndex({'start_process_time': 1 }, { unique: false , sparse: false, 
 db.log.createIndex({'process_time': 1 }, { unique: false , sparse: false, background: true });
 db.log.createIndex({'received_time': 1 }, { unique: false , sparse: false, background: true });
 db.log.createIndex({'file_name': 1 }, { unique: false , sparse: false, background: true });
+db.log.createIndex({'batch_id': 1 }, { unique: false , sparse: true, background: true });
 
 //Audit collection
 db.createCollection('audit');
@@ -177,6 +178,7 @@ db.bills.createIndex({'urt': 1 }, { unique: false, background: true});
 db.bills.createIndex({'left': 1 }, { unique: false, sparse: true, background: true });
 db.bills.createIndex({'left_to_pay': 1 }, { unique: false, sparse: true, background: true });
 db.bills.createIndex({'log_stamp': 1 }, { unique: false, sparse: true, background: true });
+db.bills.createIndex({'batch_id': 1 }, { unique: false, sparse: true, background: true });
 
 //Discounts Collection
 db.createCollection('discounts');

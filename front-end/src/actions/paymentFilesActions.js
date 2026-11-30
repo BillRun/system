@@ -1,4 +1,4 @@
-import { List, Map } from 'immutable';
+import { List, Map, fromJS } from 'immutable';
 import { validateMandatoryField } from '@/actions/entityActions';
 import { setFormModalError } from './guiStateActions/pageActions';
 import { getList, clearList } from '@/actions/listActions';
@@ -8,6 +8,7 @@ import {
   runningPaymentFilesListQuery,
   runningResponsePaymentFilesListQuery,
   runningRequestPaymentFilesListQuery,
+  batchPaymentFilesListQuery,
   sendGenerateNewFileQuery,
   sendTransactionsReceiveFileQuery,
   cancelTransactionsRequestFileQuery,
@@ -50,6 +51,18 @@ export const cleanRequestPaymentFilesTable = () => (dispatch) => {
   dispatch(setListPage('payments_transactions_request_files', 0));
   dispatch(clearNextPage('payments_transactions_request_files'));
 }
+
+// fetch the per-file log records of one batch (rows nested under an expanded batch row)
+export const getBatchPaymentFiles = (batchId, project = {}) => (dispatch) =>
+  apiBillRun(batchPaymentFilesListQuery(batchId, project))
+    .then((success) => {
+      const details = (((success.data || [])[0] || {}).data || {}).details || [];
+      return Promise.resolve(fromJS(details));
+    })
+    .catch((error) => {
+      dispatch(apiBillRunErrorHandler(error, 'Error loading the batch files'));
+      return Promise.reject();
+    });
 
 // Response
 export const getRunningResponsePaymentFiles = (paymentGateway, fileType) => (dispatch) => 
