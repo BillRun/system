@@ -160,7 +160,7 @@ build:
           echo "Not moving :latest - current tag $CI_COMMIT_TAG is not the highest stable ($HIGHEST)"
         fi
       fi
-      docker buildx build --tag billrun/billrun:$CI_COMMIT_TAG $LATEST_TAG --push --no-cache -f docker/cicd/Dockerfile .
+      docker buildx build --tag billrun/billrun:$CI_COMMIT_TAG $LATEST_TAG --build-arg BILLRUN_VERSION=$CI_COMMIT_TAG --push --no-cache -f docker/cicd/Dockerfile .
   rules:
     - if: '$CI_COMMIT_TAG =~ /^([5-9]|[1-9]\d+)\.\d+\.\d+(-(beta|rc)\d+(\.\d+)?)?$/'
 
