@@ -192,6 +192,8 @@ export default {
 
       { id: 'cpg_name', title: 'Payment Gateway Name' },
       { id: 'cpg_file_type', title: 'Payment Gateway File Type' },
+      { id: 'batch_id', type: 'string', title: 'Batch ID' },
+      { id: 'is_batch_log', type: 'boolean', title: 'Is Batch Log?' },
     ],
     'paymentsTransactionsResponse': [
       { id: 'fetching_time', type: 'date' },
@@ -399,6 +401,7 @@ export default {
       { id: 'payment_agreement.total_amount', type: 'number', title: 'Payments Agreement Total Amount' },
       { id: 'payment_agreement.first_due_date', type: 'datetime', title: 'Payments Agreement Current Installment Due Date' },
       { id: 'log_stamp', type: 'string', title: 'Payment Gateway File ID' },
+      { id: 'batch_id', type: 'string', title: 'Batch ID' },
     ],
   },
   conditionsOperators: [

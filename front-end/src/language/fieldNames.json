@@ -280,11 +280,18 @@
     "status_running_files": "Running files",
     "linked_approval_files": "Approval files",
     "linked_rejection_files": "Rejection files",
-    "waiting_for_confirmation": "Pending payments"
+    "waiting_for_confirmation": "Pending payments",
+    "batch_id": "Batch ID",
+    "is_batch_log": "Is Batch Log?",
+    "files_count": "Number of Files",
+    "total_amount": "Total Amount",
+    "entities_loaded": "Entities Loaded",
+    "entities_treated": "Entities Treated"
   },
   "bills": {
     "cpg_name": "Custom Payment Gateway Name",
-    "billrun_key": "Billing cycle"
+    "billrun_key": "Billing cycle",
+    "batch_id": "Batch ID"
   },
   "immediate_invoice": {
     "type_refund": "refund",

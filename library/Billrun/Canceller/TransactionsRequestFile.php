@@ -53,6 +53,10 @@ class Billrun_Canceller_TransactionsRequestFile {
 		if (empty($logEntry)) {
 			throw new Exception("Log entry not found for stamp: {$this->logStamp}");
 		}
+		// a batch log is not a file - refused before anything is written on it
+		if (Billrun_Generator_PaymentGateway_Custom_TransactionsRequest::isBatchLog($logEntry)) {
+			throw new Exception(Billrun_Generator_PaymentGateway_Custom_TransactionsRequest::getBatchLogNotAllowedMessage($this->logStamp));
+		}
 		// Only the cancel API sets CANCELLATION_IN_PROGRESS (after validating), so this
 		// blocks running the worker directly from the CLI on a file the API didn't claim
 		$expectedStatus = Billrun_Generator_PaymentGateway_Custom_TransactionsRequest::CANCELLATION_IN_PROGRESS_FILE_STATE;
@@ -143,6 +147,9 @@ class Billrun_Canceller_TransactionsRequestFile {
 	 */
 	public static function validateCancellation($logEntry, $paymentGateway) {
 		$logStamp = $logEntry['stamp'] ?? '';
+		if (Billrun_Generator_PaymentGateway_Custom_TransactionsRequest::isBatchLog($logEntry)) {
+			throw new Exception(Billrun_Generator_PaymentGateway_Custom_TransactionsRequest::getBatchLogNotAllowedMessage($logStamp));
+		}
 		if (empty($logEntry['affects_bills'])) {
 			throw new Exception("File cancellation is only supported for files with affects_bills = true");
 		}

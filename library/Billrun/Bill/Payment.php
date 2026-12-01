@@ -107,6 +107,9 @@ abstract class Billrun_Bill_Payment extends Billrun_Bill {
 			if (isset($options['log_stamp'])) {
 				$this->data['log_stamp'] = $options['log_stamp'];
 			}
+			if (isset($options['batch_id'])) {
+				$this->data['batch_id'] = $options['batch_id'];
+			}
 			if (isset($options['process_time'])) {
 				$this->data['process_time'] = $options['process_time'];
 			}
@@ -258,7 +261,7 @@ abstract class Billrun_Bill_Payment extends Billrun_Bill {
 		$className = Billrun_Bill_Payment::getClassByPaymentMethod($this->getBillMethod());
                 $this->unsetAllPendingLinkedBills();
                 $rawData = $this->getRawData();
-		unset($rawData['_id'], $rawData['log_stamp']);
+		unset($rawData['_id'], $rawData['log_stamp'], $rawData['batch_id']);
 		$rawData['due'] = $rawData['due'] * -1;
 		$rawData['cancel'] = $this->getId();
 		$rawData['urt'] = date('c');

@@ -29,6 +29,9 @@ class generateCpReversalsFileTest extends \Codeception\Test\Unit
     }
 
     protected function _after() {
+        // Billrun_Base::getInstance caches instances by args - drop them so no
+        // test leaks cached state (generator, config readers) into the next one
+        $this->tester->resetBillrunInstances();
     }
 
     /**

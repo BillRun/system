@@ -103,6 +103,8 @@ class SendFileModel {
 			case 'payment_gateways':
 				$query['source'] = 'custom_payment_files';
 				$query['payments_file_type'] = ['$in' => ['transactions_request', 'reversals']];
+				// a batch/parent log mirrors its members' upload times but is not a file
+				$query['is_batch_log'] = ['$ne' => true];
 				break;
 			case 'export_generators':
 				$query['source'] = 'export';
