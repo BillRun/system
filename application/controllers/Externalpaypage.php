@@ -75,46 +75,7 @@ class ExternalPaypageController extends Yaf_Controller_Abstract { // CAUTIOUS WH
 		}
 		return parent::render($tpl, $parameters);
 	}
-	public function createAction() {
-		$request = $this->getRequest()->getRequest();
-		$create = new Billrun_ActionManagers_Subscribers_Create();
-		$type = empty($request['aid']) ? 'account' : 'subscriber';
-		if (empty($request['aid'])) {
-			unset($request['aid']);
-		} else {
-			$request['aid'] = intval($request['aid']);
-		}
-		if (isset($request['services']) && is_array($request['services'])) {
-			$request['services'] = array_map(function($srv) { return array('name'=>$srv);}, $request['services']);
-		}
-		$query = array(
-			"type" => $type,
-			"subscriber" => json_encode($request)
-		);
-		$jsonObject = new Billrun_AnObj($query);
-		if (!$create->parse($jsonObject)) {
-			/* TODO: HANDLE ERROR! */
-			return false;
-		}
-		if (!($res = $create->execute())) {
-			/* TODO: HANDLE ERROR! */
-			return false;
-		}
-		$secret = Billrun_Factory::config()->getConfigValue("shared_secret.key");
-		$data = array(
-			"aid" => $res['details']['aid'],
-			Billrun_Utils_Security::TIMESTAMP_FIELD => time()
-		);
-		$hashResult = hash_hmac("sha512", json_encode($data), $secret);
-		$sendData = array(
-			"data" => $data,
-			"signature" => $hashResult
-		);
 
-		header("Location: /creditguard/creditguard?signature=".$hashResult."&data=".json_encode($data));
-		return false;
-	}
-	
 	protected function getEntityActiveRows($entityName, $field = null) {
 //		$data = Billrun_Factory::db()->plansCollection()->query(Billrun_Utils_Mongo::getDateBoundQuery())->cursor();
 		$collection = Billrun_Factory::db()->{$entityName . 'sCollection'}();
