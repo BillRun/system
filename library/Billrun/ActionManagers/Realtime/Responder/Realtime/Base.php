@@ -229,4 +229,54 @@ class Billrun_ActionManagers_Realtime_Responder_Realtime_Base extends Billrun_Ac
 		}
 	}
 
+	/**
+	 * get the announcement to play to the subscriber when the request failed
+	 * the announcement number is configured per language and result code, for example:
+	 * realtime.announcement.languages.heb.RATING_FAILED=7104
+	 * used as response field classMethod: {"classMethod": "getAnnouncement"}
+	 *
+	 * @return array|null the announcement, null to omit the field from the response
+	 */
+	protected function getAnnouncement() {
+		$resultCode = $this->getAnnouncementResultCode();
+		if (is_null($resultCode)) {
+			return null;
+		}
+
+		$config = Billrun_Factory::config()->getConfigValue('realtime.announcement', []);
+		$languages = $config['languages'] ?? [];
+		$defaultLanguage = $config['default_language'] ?? '';
+		$languageField = $config['subscriber_language_field'] ?? 'language';
+		$language = $this->row['foreign']['subscriber'][$languageField] ?? $defaultLanguage;
+		$codes = $languages[$language] ?? $languages[$defaultLanguage] ?? [];
+		if (!isset($codes[$resultCode])) {
+			return null;
+		}
+
+		return [
+			'announcement_number' => intval($codes[$resultCode]),
+		];
+	}
+
+	/**
+	 * get the result code the announcement is chosen by, based on the line's return code
+	 *
+	 * @return string|null the result code, null if no announcement is required
+	 */
+	protected function getAnnouncementResultCode() {
+		$returnCodes = Billrun_Factory::config()->getConfigValue('realtime.granted_code', []);
+		switch ($this->row['granted_return_code'] ?? null) {
+			case $returnCodes['no_available_balances']:
+				return 'CREDIT_LIMIT_REACHED';
+			case $returnCodes['failed_calculator']['customer']:
+				return 'USER_UNKNOWN';
+			case $returnCodes['failed_calculator']['rate']:
+			case $returnCodes['failed_calculator']['pricing']:
+			case $returnCodes['failed_calculator']['tax']:
+				return 'RATING_FAILED';
+			default:
+				return null;
+		}
+	}
+
 }
