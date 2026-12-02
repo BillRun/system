@@ -1,9 +1,28 @@
 import Immutable from 'immutable';
 import moment from 'moment';
-import { escapeRegExp } from './Util';
+import isNumber from 'is-number';
+import {
+  escapeRegExp,
+} from './Util';
+
+
+export const getAccountsInvoicesQuery = (aid) => {
+  return getEntitesQuery('bills', {
+    aid: 1,
+    amount: 1,
+    invoice_id: 1,
+    invoice_date: 1,
+    due_before_vat: 1,
+  }, { 
+    type: 'inv',
+    aid: parseFloat(aid),
+  }, {
+    invoice_id: 1
+  });
+}
 
 // TODO: fix to uniqueget (for now billAoi can't search by 'rates')
-export const searchProductsByKeyAndUsagetQuery = (usages, notKeys, plays = '') => {
+export const searchProductsByKeyAndUsagetQuery = (usages, notKeys = [], plays = '') => {
   const usagesToQuery = Array.isArray(usages) ? usages : [usages];
   const query = {
     key: {
@@ -35,7 +54,7 @@ export const searchProductsByKeyAndUsagetQuery = (usages, notKeys, plays = '') =
   formData.append('collection', 'rates');
   formData.append('size', 99999);
   formData.append('page', 0);
-  formData.append('project', JSON.stringify({ key: 1, name: 1 }));
+  formData.append('project', JSON.stringify({ key: 1, name: 1, description: 1 }));
   formData.append('query', JSON.stringify(query));
 
   return {
@@ -67,28 +86,50 @@ export const getPaymentGatewaysQuery = () => ({
   action: 'list',
 });
 
-export const getUserLoginQuery = (username, password) => {
+export const getUserLoginQuery = (username, password, protocol = 'Internal', provider = null) => {
   const formData = new FormData();
-  formData.append('username', username);
-  formData.append('password', password);
+  if (username) {
+    formData.append('username', username);
+  }
+  if (password) {
+    formData.append('password', password);
+  }
+  
+  const params = [{ protocol }];
+  if (provider) {
+    params.push({ provider });
+  }
+
   return ({
-    api: 'auth',
+    api: 'Auth',     
+    action: 'login', 
+    params,
     options: {
       method: 'POST',
-      body: formData,
+      body: formData, 
     },
   });
 };
 
-export const getUserLogoutQuery = () => ({
-  api: 'auth',
+export const getUserLogoutQuery = (protocol = 'Internal') => ({
+  api: 'Auth',
+  action: 'logout',
   params: [
-    { action: 'logout' },
+    { protocol },
   ],
 });
 
 export const getUserCheckLoginQuery = () => ({
-  api: 'auth',
+  api: 'Auth',
+  action: 'login',
+  params: [
+    { protocol: 'Internal' },
+  ],
+});
+
+export const getAuthOptionsQuery = () => ({
+  api: 'Auth',
+  action: 'options',
 });
 
 export const saveFileQuery = (file, metadata) => {
@@ -139,6 +180,26 @@ export const getSettingsQuery = (category, data = {}) => ({
   ],
 });
 
+export const sendTestSmsQuery = (recipient) => {
+  const formData = new FormData();
+  formData.append('recipient', recipient);
+
+  return ({
+    api: 'testsms',
+    options: {
+      method: 'POST',
+      body: formData,
+    },
+  });
+};
+
+export const testSubscribersAuthQuery = () => ({
+  api: 'testsubscribersauth',
+  options: {
+    method: 'POST',
+  },
+});
+
 export const setInputProcessorQuery = (data, action) => {
   const formData = new FormData();
   formData.append('category', 'file_types');
@@ -162,20 +223,18 @@ export const getInputProcessorActionQuery = (fileType, action) => ({
   ],
 });
 
-export const getExportGeneratorActionQuery = (name, action) => ({
-  api: 'settings',
-  params: [
-    { category: 'export_generators' },
-    { action },
-    { data: JSON.stringify({ name }) },
-  ],
-});
-
-export const saveExportGeneratorQuery = generator => saveSettingsQuery(generator, 'export_generators');
-
 export const getCreditChargeQuery = params => ({
   api: 'credit',
   params,
+});
+
+export const getAdjustInvoiceQuery = (aid, billrunKey, creditLines) => ({
+  api: 'adjustinvoice',
+  params: [
+    { aid },
+    { billrun_key: billrunKey },
+    { credit_lines: JSON.stringify(creditLines) },
+  ],
 });
 
 /* List Components queries */
@@ -224,14 +283,20 @@ export const postpaidBalancesListQuery = (query, page, sort, size) => ({
 });
 
 /* Settings API */
-export const savePaymentGatewayQuery = gateway => ({
-  api: 'settings',
-  params: [
-    { category: 'payment_gateways' },
-    { action: 'set' },
-    { data: JSON.stringify(gateway) },
-  ],
-});
+export const savePaymentGatewayQuery = gateway => {
+  const formData = new FormData();
+  formData.append('category', 'payment_gateways');
+  formData.append('action', 'set');
+  formData.append('data', JSON.stringify(gateway));
+
+  return ({
+    api: 'settings',
+    options: {
+      method: 'POST',
+      body: formData,
+    },
+  });
+};
 
 /* Settings API */
 export const saveSharedSecretQuery = secret => ({
@@ -327,6 +392,9 @@ export const getEntitesQuery = (collection, project = {}, query = {}, sort = nul
   switch (collection) {
     case 'users':
     case 'suggestions':
+    case 'bills':
+    case 'export_generators':
+    case 'eventsettings':
       action = 'get';
       break;
     default:
@@ -371,6 +439,12 @@ export const getDeleteLineQuery = id => ({
 // List
 export const getAccountsQuery = (project = { aid: 1, firstname: 1, lastname: 1 }) =>
   getEntitesQuery('accounts', project, {type: 'account'});
+
+export const getHierarchyQuery = (aid) => ({
+  action: 'gethierarchy',
+  entity: 'accounts',
+  params: [{ query: JSON.stringify({ aid }) }],
+});
 export const getSubscriptionsWithAidQuery = (project = { aid: 1, sid: 1, firstname: 1, lastname: 1 }) =>
   getEntitesQuery('subscribers', project, {type: 'subscriber'});
 export const getSubscribersByAidQuery = (aid) =>
@@ -505,11 +579,17 @@ export const sendGenerateNewFileQuery = (paymentGateway, fileType, data) => {
   };
 }
 
-export const sendTransactionsReceiveFileQuery = (paymentGateway, fileType, file, paymentsFileType) => {
+export const sendTransactionsReceiveFileQuery = (paymentGateway, fileType, file, paymentsFileType, source) => {
   const formData = new FormData();
   formData.append('payment_gateway', paymentGateway);
   formData.append('file_type', fileType);
   formData.append('payments_file_type', paymentsFileType);
+  // `source` is the value persisted on `log.source` and looked up by the list query.
+  // Pass it explicitly so FE owns the naming contract and BE doesn't need to reconstruct it
+  // from `payment_gateway + payments_file_type` (which mis-handled snake_case gateway keys).
+  if (typeof source !== 'undefined') {
+    formData.append('source', source);
+  }
   formData.append('file', file);
   return ({
     api: 'uploadfile',
@@ -520,7 +600,7 @@ export const sendTransactionsReceiveFileQuery = (paymentGateway, fileType, file,
   });
 }
 
-export const generateOneTimeInvoiceQuery = (aid, lines, invoiceType = 'without_charge', sendMail = false) => {
+export const generateOneTimeInvoiceQuery = (aid, lines, invoiceType = 'without_charge', sendMail = false, note = '', invoiceUnixtime = '') => {
   const cdrs = lines
     .map(line => Immutable.Map({
       aid: aid,
@@ -536,6 +616,24 @@ export const generateOneTimeInvoiceQuery = (aid, lines, invoiceType = 'without_c
     { aid },
     { send_email: sendMail ? 1 : 0 },
   ];
+  const adjusts = lines
+    .map(line => Immutable.Map({
+      invoice_id: line.get('inv_id', ''),
+      amount: line.get('price', ''),
+    }))
+    .filter(adjust => adjust.get('invoice_id', '') !== '');
+  if (adjusts && !adjusts.isEmpty()) {
+    params.push({ adjusts: JSON.stringify(adjusts) });
+  }
+  if (typeof note === 'string' && note.length > 0) {
+      params.push({ note });
+  }
+  if (isNumber(invoiceUnixtime)) {
+      params.push({ invoice_unixtime: invoiceUnixtime });
+  }
+  if (typeof lines === 'string' && lines.length > 0) {
+      params.push({ lines });
+  }
   if (invoiceType === 'without_charge') {
     params.push({ step: 1 });
     params.push({ allow_bill: 1 });
@@ -548,13 +646,9 @@ export const generateOneTimeInvoiceQuery = (aid, lines, invoiceType = 'without_c
     params.push({ charge_flow: 'charge_before_invoice' });
   } else if (invoiceType === 'expected') {
     params.push({ step: 0 });
-    params.push({ allow_bill: 1 });
-    params.push({ charge_flow: 'charge_before_invoice' });
     params.push({ expected: 1 });
   } else if (invoiceType === 'download_expected') {
     params.push({ step: 0 });
-    params.push({ allow_bill: 1 });
-    params.push({ charge_flow: 'charge_before_invoice' });
     params.push({ expected: 1 });
     params.push({ send_back_invoices: 1 });
   }
@@ -564,11 +658,11 @@ export const generateOneTimeInvoiceQuery = (aid, lines, invoiceType = 'without_c
   };
 }
 
-export const generateOneTimeInvoiceDownloadExpectedQuery = (aid, lines, invoiceType) =>
-  generateOneTimeInvoiceQuery(aid, lines, 'download_expected', false);
+export const generateOneTimeInvoiceDownloadExpectedQuery = (aid, lines, note = '', invoiceUnixtime = '') =>
+  generateOneTimeInvoiceQuery(aid, lines, 'download_expected', false, note, invoiceUnixtime);
 
-export const generateOneTimeInvoiceExpectedQuery = (aid, lines) =>
-  generateOneTimeInvoiceQuery(aid, lines, 'expected');
+export const generateOneTimeInvoiceExpectedQuery = (aid, lines, note = '', invoiceUnixtime = '') =>
+  generateOneTimeInvoiceQuery(aid, lines, 'expected', false, note, invoiceUnixtime);
 
 export const auditTrailListQuery = (query, page, fields, sort, size) => ({
   action: 'get',
@@ -684,13 +778,12 @@ export const getCycleQuery = billrunKey => ({
   ],
 });
 
-export const getRunCycleQuery = (billrunKey, rerun, generatePdf) => ({
+export const getRunCycleQuery = (billrunKey, rerun) => ({
   api: 'billrun',
   action: 'completecycle',
   params: [
     { stamp: billrunKey },
     { rerun },
-    { generate_pdf: generatePdf },
   ],
 });
 
@@ -863,3 +956,205 @@ export const getDashboardQuery = action => ({
   ],
 });
 // Dashboard reports queries - end
+
+
+/** Workers */
+
+export const getWorkersQuery = () => ({
+  api: 'billrun',
+  action: 'workerstatus',
+});
+
+export const pushToCycleQueueQuery = (
+  billrun_key,
+  include_aids = [],
+  exclude_aids = [],
+  scheduler = false
+) => {
+  let config = {
+    billrun_key,
+  };
+
+  if (include_aids.length > 0) {
+    config['include'] = include_aids;
+  }
+  if (exclude_aids.length > 0) {
+    config['exclude'] = exclude_aids;
+  }
+
+  const formData = new FormData();
+  formData.append('job_type', 'Cycle');
+  formData.append('config', JSON.stringify(config));
+
+  if (scheduler !== false) {
+    formData.append('schedule', scheduler);
+  }
+
+  return ({
+    api: 'queue',
+    action: 'push',
+    options: {
+      method: 'POST',
+      body: formData,
+    },
+  });
+}
+
+export const getChargesQuery = (limit = 1000) => {
+    const formData = new FormData();
+    formData.append('job_type', 'Charging');
+    formData.append('limit', limit);
+    formData.append('include_cancelled', true);
+
+    return ({
+      api: 'queue',
+      action: 'latestjob',
+      options: {
+        method: 'POST',
+        body: formData,
+      },
+    });
+}
+
+export const getChargesScheduleQuery = () => {
+    const formData = new FormData();
+    formData.append('job_type', 'Charging');
+    formData.append('future_only', true);
+
+    return ({
+      api: 'queue',
+      action: 'latestjob',
+      options: {
+        method: 'POST',
+        body: formData,
+      },
+    });
+}
+
+export const getCyclesScheduleQuery = () => {
+  const formData = new FormData();
+  formData.append('job_type', 'Cycle');
+  formData.append('future_only', 1);
+  formData.append('include_cancelled', 0);
+
+  return ({
+    api: 'queue',
+    action: 'latestjob',
+    options: {
+      method: 'POST',
+      body: formData,
+    },
+  });
+}
+
+export const getChargeQuery = (md5) => {
+    const formData = new FormData();
+    formData.append('job_md5', md5);
+
+    return ({
+      api: 'queue',
+      action: 'parentjobstats',
+      options: {
+        method: 'POST',
+        body: formData,
+      },
+    });
+}
+
+export const getChargeCancelQuery = (md5) => {
+    const formData = new FormData();
+    formData.append('job_md5', md5);
+
+    return ({
+      api: 'queue',
+      action: 'canceljob',
+      options: {
+        method: 'POST',
+        body: formData,
+      },
+    });
+}
+
+export const getCycleCancelQuery = (md5) => {
+  const formData = new FormData();
+  formData.append('job_md5', md5);
+
+  return ({
+    api: 'queue',
+    action: 'canceljob',
+    options: {
+      method: 'POST',
+      body: formData,
+    },
+  });
+}
+
+export const getChargeCreateQuery = (data, scheduler) => {
+    const formData = new FormData();
+    formData.append('job_type', 'Charging');
+    formData.append('config', JSON.stringify(data));
+    if (scheduler !== false) {
+        formData.append('schedule', scheduler);
+    }
+
+    return ({
+      api: 'queue',
+      action: 'push',
+      options: {
+        method: 'POST',
+        body: formData,
+      },
+    });
+}
+
+export const pushToConfirmQueueQuery = (billrun_key, include_aids = [], exclude_aids = []) => {
+  let config = { billrun_key };
+  if (include_aids.length > 0) {
+    config['include'] = include_aids;
+  }
+  if (exclude_aids.length > 0) {
+    config['exclude'] = exclude_aids;
+  }
+
+  const formData = new FormData();
+  formData.append('job_type', 'Confirm');
+  formData.append('config', JSON.stringify(config));
+
+  return ({
+    api: 'queue',
+    action: 'push',
+    options: {
+      method: 'POST',
+      body: formData,
+    },
+  });
+}
+
+export const getExternalLoginQuery = (protocol, returnTo, provider) => {
+  const params = [
+    { protocol },
+    { return_to: returnTo },
+  ];
+  if (provider) {
+    params.push({ provider });
+  }
+  return ({
+    api: 'Auth',
+    action: 'login',
+    params,
+  });
+};
+
+export const saveOAuth2SettingsQuery = (settingsData) => {
+  const formData = new FormData();
+  formData.append('action', 'save');
+  formData.append('data', JSON.stringify(settingsData));
+
+  return ({
+    api: 'oauth2refresh',
+    options: {
+      method: 'POST',
+      body: formData,
+    },
+  });
+};

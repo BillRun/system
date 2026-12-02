@@ -74,6 +74,10 @@ class Billrun_Calculator_Customer extends Billrun_Calculator {
 	 * @var boolean
 	 */
 	protected $overrideMandatoryFields = TRUE;
+	public $plans;
+	public $lines_coll;
+	public $subscribers_by_stamp;
+	public $accounts_by_stamp;
 
 	/**
 	 * These mapping are required raw field that must be filled by the customer calculator.
@@ -142,7 +146,7 @@ class Billrun_Calculator_Customer extends Billrun_Calculator {
 	}
 
 	public function prepareData($lines) {
-		if ($this->isBulk() && empty($this->subscribers)) {
+		if ($this->isBulk()) {
 			$this->subscribers = $this->loadSubscribers($lines);
 		}
 		if ($this->bulkAccounts) {
@@ -160,7 +164,13 @@ class Billrun_Calculator_Customer extends Billrun_Calculator {
 
 		if ($this->isAccountLevelLine($row)) {
 			$row = $this->enrichWithSubscriberInformation($row);
-			Billrun_Factory::dispatcher()->trigger('afterCalculatorUpdateRow', array(&$row, $this));
+			try {
+				Billrun_Factory::dispatcher()->trigger('afterCalculatorUpdateRow', array(&$row, $this));
+			} catch (Exception $e) {
+				Billrun_Factory::log()->log("Failed calculate customer row with the following error: " . $e->getMessage(), Zend_Log::ALERT);
+				Billrun_Factory::log()->log($e->getTrace(), Zend_Log::DEBUG);
+				return false;
+			}
 			return $row;
 		}
 
@@ -174,6 +184,7 @@ class Billrun_Calculator_Customer extends Billrun_Calculator {
 			}
 			$subscriber = $this->subscriber;
 		}
+		Billrun_Factory::dispatcher()->trigger('afterGetSubscriberForRow', array(&$row, &$subscriber, $this));
 		if (!$subscriber || !$subscriber->isValid()) {
 			if ($this->isOutgoingCall($row)) {
 				Billrun_Factory::log('Missing subscriber info for line with stamp : ' . $row->get('stamp'), Zend_Log::NOTICE);
@@ -194,12 +205,11 @@ class Billrun_Calculator_Customer extends Billrun_Calculator {
 			Billrun_Factory::log('No plan found for subscriber ' . $row['sid'] . ', line ' . $row['stamp'], Zend_Log::ALERT);
 			return false;
 		}
-		$plan = Billrun_Factory::plan(array('name' => $row['plan'], 'time' => $row['urt']->sec, 'disableCache' => true));
+		$isRealtime = isset($row['realtime']) ? $row['realtime'] : false;
+		$plan = Billrun_Factory::plan(array('name' => $row['plan'], 'time' => $row['urt']->sec, 'disableCache' => !$isRealtime, 'disable_cache_plan' => $isRealtime));
 		$plan_ref = $plan->createRef();
 		if (is_null($plan_ref)) {
 			Billrun_Factory::log('No plan found for subscriber ' . $row['sid'] . ', line ' . $row['stamp'], Zend_Log::ALERT);
-			$row['usagev'] = 0;
-			$row['apr'] = 0;
 			return false;
 		}
 
@@ -215,8 +225,13 @@ class Billrun_Calculator_Customer extends Billrun_Calculator {
 			}
 		}
 		$row['plan_ref'] = $plan_ref;
-
-		Billrun_Factory::dispatcher()->trigger('afterCalculatorUpdateRow', array(&$row, $this));
+		try{
+			Billrun_Factory::dispatcher()->trigger('afterCalculatorUpdateRow', array(&$row, $this));
+		} catch (Exception $e) {
+			Billrun_Factory::log()->log("Failed calculate customer row with the following error: " . $e->getMessage(), Zend_Log::ALERT);
+			Billrun_Factory::log()->log($e->getTrace(), Zend_Log::DEBUG);
+			return false;
+		}
 		return $row;
 	}
 
@@ -282,7 +297,7 @@ class Billrun_Calculator_Customer extends Billrun_Calculator {
 		}, $configFields);
 		$availableFileds = $subscriber->getAvailableFields();
 		$customerExtraData = $subscriber->getCustomerExtraData();
-		return array_merge($availableFileds, $customerExtraData, array('subscriber_lang', 'plan_ref'), $configFields);
+		return array_merge($availableFileds, $customerExtraData, array('subscriber_lang', 'plan_ref', 'connection_type'), $configFields);
 	}
 
 	/**
@@ -374,15 +389,19 @@ class Billrun_Calculator_Customer extends Billrun_Calculator {
 	 * @return type
 	 */
 	protected function loadSubscriberForLine($row) {
+		$stamp = $row instanceof Mongodloid_Entity ? $row->get('stamp') : $row['stamp'];
+		Billrun_Factory::log()->log("CustomerCalculator loading subscriber from DB for row {$stamp}", Zend_Log::DEBUG);
 		$priorities = $this->buildPriorities([$row]);
 		foreach ($priorities as $priority) {
 			if ( $subData = $this->subscriber->loadSubscriberForQuery($priority) ) {
 				$type = array('type' => Billrun_Factory::config()->getConfigValue('subscribers.subscriber.type', 'db'));
 				$options = array('data' => $subData->getRawData());
 				$subscriber = Billrun_Subscriber::getInstance(array_merge($subData->getRawData(), $options, $type));
+				Billrun_Factory::log()->log("CustomerCalculator - finished loading subscriber from DB for row {$stamp}", Zend_Log::DEBUG);
 				return $subscriber;
 			}
 		}
+		Billrun_Factory::log()->log("CustomerCalculator - finished loading subscriber from DB for row {$stamp} (Not Found)", Zend_Log::DEBUG);
 		return false;
 	}
 
@@ -413,12 +432,20 @@ class Billrun_Calculator_Customer extends Billrun_Calculator {
 		return $priorities;
 	}
 
+	protected function getCustomerIdentificationTranslationByRow($row){
+		if(isset($row['linet'])){
+			return Billrun_Util::getIn($this->translateCustomerIdentToAPI, array($row['type'], $row['linet'] , $row['usaget']), array());
+		}// b/c
+		return Billrun_Util::getIn($this->translateCustomerIdentToAPI, array($row['type'], $row['usaget']), array());
+		
+	}
+
 	protected function getIdentityParams($row) {
 		if (!$row instanceof Mongodloid_Entity) {
 			$row = new Mongodloid_Entity($row);
 		}
 		$params = array();
-		$customer_identification_translation = Billrun_Util::getIn($this->translateCustomerIdentToAPI, array($row['type'], $row['usaget']), array());
+		$customer_identification_translation = $this->getCustomerIdentificationTranslationByRow($row);
 		foreach ($customer_identification_translation as $translationRules) {
 			if (!empty($translationRules['conditions'])) {
 				foreach ($translationRules['conditions'] as $condition) {
@@ -434,7 +461,7 @@ class Billrun_Calculator_Customer extends Billrun_Calculator {
 				$this->getParamsByPrefixAndTranslationRules($translationRules, $params, 'cf', $row, $key);
 			} 
 			else {
-				Billrun_Factory::log('Customer calculator missing field ' . $key . ' for line with stamp ' . $row['stamp'], Zend_Log::ALERT);
+				Billrun_Factory::log('Customer calculator missing field ' . $key . ' for line with stamp ' . $row['stamp'], Zend_Log::WARN);
 			}
 		}
 		if (empty($params) && $row['type'] === 'credit' && isset($row['sid'])) {
@@ -529,7 +556,9 @@ class Billrun_Calculator_Customer extends Billrun_Calculator {
 	protected function getCustomerIdentificationTranslation() {
 		$customerIdentificationTranslation = array();
 		foreach (Billrun_Factory::config()->getConfigValue('file_types', array()) as $fileSettings) {
-			if (Billrun_Config::isFileTypeConfigEnabled($fileSettings) && !empty($fileSettings['customer_identification_fields'])) {
+			if(Billrun_Config::isFileTypeConfigEnabled($fileSettings) && isset($fileSettings['line_types']) && Billrun_Config::haveMultipleLineTypes($fileSettings['line_types'])){
+				$customerIdentificationTranslation[$fileSettings['file_type']] =  Billrun_Config::getLineTypesField($fileSettings, 'customer_identification_fields');
+			} else if (Billrun_Config::isFileTypeConfigEnabled($fileSettings) && !empty($fileSettings['customer_identification_fields'])) {// b/c + default if not exists
 				$customerIdentificationTranslation[$fileSettings['file_type']] = $fileSettings['customer_identification_fields'];
 			}
 		}
@@ -578,7 +607,7 @@ class Billrun_Calculator_Customer extends Billrun_Calculator {
 	 * @param boolean $addServiceData
 	 * @return array - services names array if $addServiceData is false, services names and data otherwise
 	 */
-	protected function getPlanIncludedServices($planName, $time, $addServiceData, $subscriberData ) {
+	protected function getPlanIncludedServices($planName, $time, $addServiceData, $subscriberData, $isRealtime = false) {
 		if (is_null($planName)) {
 			return array();
 		}
@@ -592,14 +621,15 @@ class Billrun_Calculator_Customer extends Billrun_Calculator {
 //		$plansQuery = Billrun_Utils_Mongo::getDateBoundQuery($time);
 //		$plansQuery['name'] = $planName;
 //		$plan = Billrun_Factory::db()->plansCollection()->query($plansQuery)->cursor()->current();
-
 		$planParams = array(
 			'name' => $planName,
 			'time' => $time,
-			'disableCache' => true
+			'disableCache' => !$isRealtime,
+			'disable_cache_plan' => $isRealtime
 		);
-
+		Billrun_Factory::log()->log("CustomerCalculator loading plan '{$planName}' for included services", Zend_Log::DEBUG);
 		$planObject = Billrun_Factory::plan($planParams);
+		Billrun_Factory::log()->log("CustomerCalculator finished loading plan '{$planName}' for included services", Zend_Log::DEBUG);
 		if (empty($planObject)) {
 			return array();
 		}
@@ -635,7 +665,8 @@ class Billrun_Calculator_Customer extends Billrun_Calculator {
 				$retServices[] = $service['name'];
 			}
 		}
-		$planIncludedServices = $this->getPlanIncludedServices($subscriber['plan'], $row['urt'], false, $subscriber);
+		$isRealtime = isset($row['realtime']) ? $row['realtime'] : false;
+		$planIncludedServices = $this->getPlanIncludedServices($subscriber['plan'], $row['urt'], false, $subscriber, $isRealtime);
 		return array_merge($planIncludedServices, $retServices);
 	}
 
@@ -651,6 +682,7 @@ class Billrun_Calculator_Customer extends Billrun_Calculator {
 	 */
 	public function getServicesDataFromRow($services, $translationRules,$subscriber,$row) {
 		$retServices = array();
+		$isRealtime = isset($row['realtime']) ? $row['realtime'] : false;
 		foreach(Billrun_Util::getFieldVal($services, array()) as $service) {
 			if($service['from'] <= $row['urt'] && $row['urt'] < $service['to']) {
 				$retServices[] = array(
@@ -664,7 +696,7 @@ class Billrun_Calculator_Customer extends Billrun_Calculator {
 				);
 			}
 		}
-		$planIncludedServices = $this->getPlanIncludedServices($subscriber['plan'], $row['urt'], true, $subscriber);
+		$planIncludedServices = $this->getPlanIncludedServices($subscriber['plan'], $row['urt'], true, $subscriber, $isRealtime);
 		return array_merge($planIncludedServices, $retServices);
 	}
 

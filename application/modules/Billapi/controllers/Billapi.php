@@ -108,6 +108,10 @@ abstract class BillapiController extends Yaf_Controller_Abstract {
 		} else if ($line) {
 			$this->output->line = $line;
 		}
+		$moreOutputFields = $entityModel->getMoreOutputFileds();
+		foreach ($moreOutputFields as $key => $value) {
+			$this->output->$key = $value;
+		}
 	}
 	
 	/**
@@ -225,7 +229,7 @@ abstract class BillapiController extends Yaf_Controller_Abstract {
 	 *
 	 * @return string the render layout including the page (component)
 	 */
-	protected function render($tpl, array $parameters = null) {
+	protected function render(string $tpl, ?array $parameters = null): string {
 		return $this->getView()->render('index.phtml', $parameters);
 	}
 

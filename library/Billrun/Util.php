@@ -100,9 +100,12 @@ class Billrun_Util {
 	 * @param array $ar array to generate the stamp from
 	 * @return string the array stamp
 	 */
-	public static function generateArrayStamp($ar, $filter = array()) {
-		
-		return md5(serialize(empty($filter) ? $ar : array_intersect_key($ar, array_flip($filter))));
+	public static function generateArrayStamp($ar, $filter = array(), $sortEnable = false) {
+		$arrayToHash = empty($filter) ? $ar : array_intersect_key($ar, array_flip($filter));
+		if($sortEnable){
+			ksort($arrayToHash); 
+		}
+		return md5(serialize($arrayToHash));
 	}
         
     /**
@@ -502,25 +505,25 @@ class Billrun_Util {
 
 	public static function sendMail($subject, $body, $recipients, $attachments = array(), $html = false) {
 		try {
-			$mailer = Billrun_Factory::mailer()->setSubject($subject);
-			if($html){
-				$mailer->setBodyHtml($body, "UTF-8");
-			} else {
-				$mailer->setBodyText($body);
-			}
-			//add attachments
-			foreach ($attachments as $attachment) {
-				$mailer->addAttachment($attachment);
-			}
-			//set recipents
-	//		foreach ($recipients as $recipient) {
-	//			$mailer->addTo($recipient);
-	//		}
-			$mailer->addTo($recipients);
-			//sen email
-			return $mailer->send();
+		$mailer = Billrun_Factory::mailer()->setSubject($subject);
+		if($html){
+			$mailer->setBodyHtml($body, "UTF-8");
+		} else {
+			$mailer->setBodyText($body);
+		}
+		//add attachments
+		foreach ($attachments as $attachment) {
+			$mailer->addAttachment($attachment);
+		}
+		//set recipents
+//		foreach ($recipients as $recipient) {
+//			$mailer->addTo($recipient);
+//		}
+		$mailer->addTo($recipients);
+		//sen email
+		return $mailer->send();
 		} catch (Throwable $th) {
-			Billrun_Factory::log("Error send end email. " . $th->getCode() . ': ' . $th->getMessage());
+			Billrun_Factory::log("Error send email. " . $th->getCode() . ': ' . $th->getMessage());
 			return false;
 		}
 	}
@@ -596,25 +599,40 @@ class Billrun_Util {
 	 * 
 	 * @return Boolean true on success else FALSE
 	 */
-	public static function forkProcessCli($cmd) {
+	public static function forkProcessCli($cmd)
+	{
 		if (!defined('STDERR')) {
 			define('STDERR', fopen('php://stderr', 'w'));
 		}
-		$syscmd = $cmd . " > /dev/null & ";
-		if (defined('APPLICATION_MULTITENANT') && APPLICATION_MULTITENANT) {
+
+		$syscmd = "nohup " . $cmd . " > /dev/null 2>&1 &";
+		if (Billrun_Config::isMultitenantEnabled()) {
 			$syscmd = 'export APPLICATION_MULTITENANT=1 ; ' . $syscmd;
 		}
+
+		//Define empty pipes to prevent Web Server hanging
 		$descriptorspec = array(
-			2 => STDERR,
+			0 => array("file", "/dev/null", "r"),
+			1 => array("file", "/dev/null", "w"),
+			2 => array("file", "/dev/null", "w")
 		);
-		Billrun_Factory::log("About to run CLI command: " . $syscmd,Zend_Log::DEBUG);
+
+		Billrun_Factory::log("About to run CLI command: " . $syscmd, Zend_Log::DEBUG);
 		$process = proc_open($syscmd, $descriptorspec, $pipes);
+
 		if ($process === FALSE) {
-			Billrun_Factory::log('Can\'t execute CLI command',Zend_Log::ERR);
+			Billrun_Factory::log('Can\'t execute CLI command', Zend_Log::ERR);
 			return false;
 		}
-		if (proc_close($process) === -1) {
-			Billrun_Factory::log('CLI command returned with error ',Zend_Log::ERR);
+
+
+		// NOTE: Because we use '&' (background), this returns the status of the
+		// Shell Launcher (usually 0 = Success), not the actual background script.
+		$status = proc_close($process);
+
+		// Original Check (Will likely never be -1)
+		if ($status === -1) {
+			Billrun_Factory::log('CLI command returned with error ', Zend_Log::ERR);
 			return false;
 		}
 		return true;
@@ -1005,6 +1023,37 @@ class Billrun_Util {
 	}
 
 	/**
+	 * Coerce a value to a strict boolean, handling bool, int and string ('true'/'false'/'1'/'0'/'yes'/
+	 * 'no'/'on'/'off') representations. Null and empty string return the provided default.
+	 *
+	 * @param mixed $value
+	 * @param bool $default
+	 * @return bool
+	 */
+	static public function toBool($value, $default = false) {
+		if (is_null($value)) {
+			return $default;
+		}
+		if (is_bool($value)) {
+			return $value;
+		}
+		if (is_int($value)) {
+			return $value !== 0;
+		}
+		if (is_float($value)) {
+			return $value != 0.0;
+		}
+		if (is_string($value)) {
+			$normalized = strtolower(trim($value));
+			if ($normalized === '') {
+				return $default;
+			}
+			return !in_array($normalized, array('0', 'false', 'no', 'off'), true);
+		}
+		return (bool) $value;
+	}
+
+	/**
 	 * method to log failed credit
 	 * 
 	 * @param array $row row to log
@@ -1060,6 +1109,9 @@ class Billrun_Util {
 	 * @return mixed the fixed date sting if possible or false  if the date couldn't be fixed.
 	 */
 	public static function fixShortHandYearDate($date, $format = "Y") {
+		if ($date === null) {
+			return false;
+		}
 		if (!preg_match('/^' . date($format, strtotime($date)) . '/', $date)) {
 			$date = substr(date("Y"), 0, 2) . $date;
 		}
@@ -1221,7 +1273,7 @@ class Billrun_Util {
 			}
 		}
 		if (empty($output)) {
-			Billrun_Factory::log("Bad RPC result: " . print_r($response, TRUE) . " Parameters sent: " . print_r($data, TRUE), Zend_Log::WARN);
+			Billrun_Factory::log("Bad RPC result: " . print_r($response, TRUE), Zend_Log::WARN);
 			return FALSE;
 		}
 
@@ -1506,7 +1558,10 @@ class Billrun_Util {
 	}
 
 	public static function isValidRegex($regex) {
-		return !(@preg_match($regex, null) === false);
+		if (!is_string($regex)) {
+			return false;
+		}
+		return !(@preg_match($regex, '') === false);
 	}
 
 	public static function getCompanyName() {
@@ -1554,7 +1609,7 @@ class Billrun_Util {
 	 */
 	public static function getCmdEnvParams() {
 		$ret = '--env ' . Billrun_Factory::config()->getEnv();
-		if (defined('APPLICATION_MULTITENANT') && APPLICATION_MULTITENANT) {
+		if (Billrun_Config::isMultitenantEnabled()) {
 			$ret .= ' --tenant ' . Billrun_Factory::config()->getTenant();
 		}
 		return $ret;
@@ -1595,15 +1650,15 @@ class Billrun_Util {
 		}
 		
 		$cookieParams = session_get_cookie_params();
-		
+        
 		if (version_compare(PHP_VERSION, '7.3.0') >= 0) {
 			$cookieParams['lifetime'] = $sessionTimeout;
 			$cookieParams['samesite'] = $samesite;
 			session_set_cookie_params($cookieParams);
 		} else {
-			session_set_cookie_params(
-				(int) $sessionTimeout, $cookieParams['path'], $cookieParams['domain'], $cookieParams['secure']
-			);
+		session_set_cookie_params(
+			(int) $sessionTimeout, $cookieParams['path'], $cookieParams['domain'], $cookieParams['secure']
+		);
 			ini_set('session.cookie_samesite', $samesite);
 		}
 		ini_set('session.gc_maxlifetime', $sessionTimeout);
@@ -1782,6 +1837,9 @@ class Billrun_Util {
 		}
 		
 		if (!is_array($keys)) {
+			if (is_object($keys)) {
+				$keys = (string) $keys;
+			}
 			if (isset($arr[$keys])) {
 				return $arr[$keys];
 			}
@@ -1798,7 +1856,28 @@ class Billrun_Util {
 		
 		return $ret;
 	}
-	
+
+	public static function  isSetIn($arr, $keys ) {
+		if (!$arr) {
+			return false;
+		}
+
+		if (!is_array($keys)) {
+			if (isset($arr[$keys])) {
+				return true;
+			}
+			$keys = explode('.', $keys);
+		}
+
+		foreach ($keys as $key) {
+			if (!isset($arr[$key])) {
+				return false;
+			}
+			$arr = $arr[$key];
+		}
+
+		return true;
+	}
 	/**
 	 * Increase the value in an array.
 	 * Also supports deep fetch (for nested arrays)
@@ -1835,13 +1914,20 @@ class Billrun_Util {
 	 * @param type $hashKeys the  keys to search for.
 	 * @return type
 	 */
-	public static function mapArrayToStructuredHash($arrayData,$hashKeys) {
+	public static function mapArrayToStructuredHash($arrayData,$hashKeys,$accumulate = false) {
 		$retHash =array();
 		$currentKey = array_shift($hashKeys);
 		if(isset($arrayData[0]) && is_array($arrayData) && $currentKey) {
 			foreach($arrayData as $data) {
 				if(isset($data[$currentKey])) {
-					$retHash[$data[$currentKey]] = static::mapArrayToStructuredHash( $data, $hashKeys );
+					if( $accumulate && !empty($retHash[$data[$currentKey]]) ) {
+							if( Billrun_Util::isAssoc($retHash[$data[$currentKey]]) ) {
+								$retHash[$data[$currentKey]] = [$retHash[$data[$currentKey]]];
+							}
+							$retHash[$data[$currentKey]][] = static::mapArrayToStructuredHash( $data, $hashKeys );
+					} else {
+						$retHash[$data[$currentKey]] = static::mapArrayToStructuredHash( $data, $hashKeys );
+					}
 				} else {
 					Billrun_Factory::log("Could not map the $currentKey in array to hashed value, received array :".print_r($data,1), Zend_Log::WARN);
 				}
@@ -1935,7 +2021,26 @@ class Billrun_Util {
 		
 		return Billrun_Utils_Arrayquery_Query::exists($data, $query);
 	}
-	
+
+	/**
+	 * check all conditions are met
+	 * 
+	 * @param array $row
+	 * @param array $conditions - array of condtions includes the following attributes: "field_name", "op", "value"
+	 * @return boolean
+	 */
+	public static function areConditionsMet($row, $conditions) {
+		 if (empty($conditions)) {
+            return true;
+        }
+		foreach ($conditions as $condition) {
+			if (!Billrun_Util::isConditionMet($row, $condition)) {
+				return false;
+			}
+		}
+		return true;
+	}
+
 	/**
 	 * try to fork, and if successful update the process log stamp
 	 * to match the correct pid after the fork
@@ -2100,8 +2205,28 @@ class Billrun_Util {
 		$value = substr($value, $formatObj['substring']['offset'], $formatObj['substring']['length']);
             }
             return $value;
-        }
+	}
 
+   /**
+	* Merges two arrays based on a set of predefined rules.
+	*
+	* @param array $mainArr The primary array that will be modified and returned.
+	* @param array $secArr The secondary array which provides values to be merged into the primary array.
+	* @param array $rules An associative array of rules that determine how merging should be done.
+	*     Rule keys can include:
+	*     - '$push': Appends values from the secondary array into the main array.
+	*     - '$addToSet': Appends unique values from the secondary array into the main array.
+	*     - '$mergeArrayByRules': Recursively applies the mergeArrayByRules function to nested arrays.
+	*     - '$mergeMultiArraysByRules': Merges multiple nested arrays from both main and secondary arrays into one, based on specified rules.
+	*     - Other valid PHP functions: Applies native PHP functions to merge array values.
+	*       Supported functions are listed in the config under 'billrun.runnble_functions'
+	* 		default  valid functions  are  ('min','max','array_merge','array_diff')
+	*
+	* The function also uses internal `static::getIn` and `static::setIn` methods
+	* for retrieving and updating nested array values respectively.
+	*
+	* @return array The merged array.
+	*/
 	public static function mergeArrayByRules($mainArr, $secArr, $rules) {
 
 		foreach($rules as $srcFieldKey => $fieldRules) {
@@ -2111,14 +2236,14 @@ class Billrun_Util {
 				}
 				switch($ruleKey) {
 					case '$push' :
-								static::setIn( $mainArr, $srcFieldKey, array_merge(static::getIn($secArr, $srcFieldKey, null),
-																					static::getIn($mainArr,$srcFieldKey, null))
+								static::setIn( $mainArr, $srcFieldKey, array_merge(static::getIn($secArr, $srcFieldKey, null) ?? [],
+																					static::getIn($mainArr,$srcFieldKey, null) ?? [])
 											);
 						break;
 					case '$addToSet' :
-						static::setIn( $mainArr, $srcFieldKey, array_merge(@array_udiff(	static::getIn($secArr, $srcFieldKey, null),
-																						static::getIn($mainArr,$srcFieldKey, null),function($a,$b) {return strcmp(md5(json_encode($a)),md5(json_encode($b)));}),
-																		static::getIn($mainArr,$srcFieldKey, null))
+						static::setIn( $mainArr, $srcFieldKey, array_merge(@array_udiff(	static::getIn($secArr, $srcFieldKey, null) ?? [],
+																						static::getIn($mainArr,$srcFieldKey, null) ?? [],function($a,$b) {return strcmp(md5(json_encode($a)),md5(json_encode($b)));}),
+																		static::getIn($mainArr,$srcFieldKey, null) ?? [])
 									);
 						break;
 					case '$mergeArrayByRules' :
@@ -2158,7 +2283,43 @@ class Billrun_Util {
 			}
 		}
 		return $mainArr;
-
 	}
 
+	public static function isArrayDiffer($arr1 ,$arr2 ,$filterFields = []) {
+		return 	Billrun_Util::generateArrayStamp( $arr1, $filterFields, true)
+					!=
+				Billrun_Util::generateArrayStamp( $arr2, $filterFields, true);
+	}
+
+	/**
+	 * Get the base URL from the request object.
+	 */
+	public static function getBaseUrl($request)
+	{
+		$server = $request->getServer();
+		$host = $server['HTTP_HOST'];
+		$protocol = 'http';
+
+		$forwardedProto = !empty($server['HTTP_X_FORWARDED_PROTO'])
+			? trim(explode(',', $server['HTTP_X_FORWARDED_PROTO'])[0])
+			: '';
+
+		if ((!empty($server['HTTPS']) && $server['HTTPS'] !== 'off') ||
+			strtolower($forwardedProto) === 'https'
+		) {
+			$protocol = 'https';
+		}
+
+		return $protocol . '://' . $host . '/';
+	}
+
+	public static function findMatchingEmailTemplate($path, $data = []){
+		$templates = Billrun_Factory::config()->getConfigValue('email_templates.' . $path .'.templates') ?? [];
+		foreach($templates as $template){
+			$conditions = $template['conditions'] ?? [];
+			if (empty($conditions)  || self::areConditionsMet($data, $conditions)){
+				return $template;
+			}
+		}
+	}
 }

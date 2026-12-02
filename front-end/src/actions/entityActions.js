@@ -7,7 +7,7 @@ import { getEntityByIdQuery, apiEntityQuery, getEntityCSVQuery, getEntitesQuery 
 import { getItemDateValue, getConfig, getItemId } from '@/common/Util';
 import { startProgressIndicator } from './progressIndicatorActions';
 
-const apiTimeOutMessage = 'Oops! Something went wrong. Please try again in a few moments.';
+export const apiTimeOutMessage = 'Oops! Something went wrong. Please try again in a few moments.';
 
 export const actions = {
   GOT_ENTITY: 'GOT_ENTITY',
@@ -100,7 +100,9 @@ const buildRequestData = (item, action) => {
       const formData = new FormData();
       if (item.has('files')) {
         item.get('files', []).forEach((file, i) => {
-          formData.append(`files[${i}]`, file, file.name)
+          if (file instanceof Blob) {
+            formData.append(`files[${i}]`, file, file.name);
+          }
         });
       }
       formData.append('update', JSON.stringify(item.delete('files')));

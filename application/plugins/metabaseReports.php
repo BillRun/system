@@ -106,6 +106,7 @@ class metabaseReportsPlugin extends Billrun_Plugin_BillrunPluginBase {
 			'invoices' => [$invoice_data],
 			'event' => 'customer_invoice_created'
 		];
+		Billrun_Factory::dispatcher()->trigger('beforeRunMetabaseReport', array(&$params));
 		$this->runReports($params);
 	}
 
@@ -122,6 +123,7 @@ class metabaseReportsPlugin extends Billrun_Plugin_BillrunPluginBase {
 			'invoices' => [$invoice_data],
 			'event' => 'customer_invoice_confirmed'
 		];
+		Billrun_Factory::dispatcher()->trigger('beforeRunMetabaseReport', array(&$params));
 		$this->runReports($params);
 	}
 	
@@ -143,6 +145,7 @@ class metabaseReportsPlugin extends Billrun_Plugin_BillrunPluginBase {
 			'billrun_key' => $cycle->key(),
 			'event' => 'cycle_finished'
 		];
+		Billrun_Factory::dispatcher()->trigger('beforeRunMetabaseReport', array(&$params));
 		$this->runReports($params);
 	}
 
@@ -164,6 +167,7 @@ class metabaseReportsPlugin extends Billrun_Plugin_BillrunPluginBase {
 			'billrun_key' => $billrun_key,
 			'event' => 'cycle_confirmed'
 		];
+		Billrun_Factory::dispatcher()->trigger('beforeRunMetabaseReport', array(&$params));
 		$this->runReports($params);
 	}
 
@@ -469,6 +473,11 @@ class metabaseReportsPlugin extends Billrun_Plugin_BillrunPluginBase {
 				} else {
 					Billrun_Factory::log()->log("Found remote directory configuration. Uploading " . $fileName . " report file to " . $export_conf['remote_directory'], Zend_Log::DEBUG);
 					$remote = $export_conf['remote_directory'] . DIRECTORY_SEPARATOR . $fileName;
+					$remoteDir = dirname($remote);
+					if (!$connection->getConnection()->is_dir($remoteDir)) {
+						Billrun_Factory::log("Remote directory does not exist. Creating: " . $remoteDir, Zend_Log::DEBUG);
+						$connection->getConnection()->mkdir($remoteDir, 0770, true);
+					}
 				}
 				Billrun_Factory::log()->log("Trying to upload file to " . $remote, Zend_Log::DEBUG);
 				$response = $connection->put($local, $remote);
@@ -593,7 +602,7 @@ class Report {
 	}
 
 	public function reportPostProcess ($values = []) {
-		$data = array_map('str_getcsv', explode("\n", $report->getData()));
+		$data = array_map('str_getcsv', explode("\n", $this->getData()));
 		return;
 	}
 
@@ -609,7 +618,7 @@ class Report {
 				switch ($param['type']) :
 					case "date" :
 						$date = "";
-						if (preg_match('/^\[\[/', $param['value'])) {
+						if (is_string($param['value']) && preg_match('/^\[\[/', $param['value'])) {
 							$date = $this->getPlaceHolderValue($param, $manager_params);
 						} elseif (isset($param['value']) && is_array($param['value'])) {
 							$date = Billrun_Util::calcRelativeTime($param['value'],time());
@@ -657,8 +666,17 @@ class Report {
 			case 'cycle_end_time':
 				return is_null($invoice) ? Billrun_Billingcycle::getEndTime($manager_params['billrun_key']) :  $invoice['end_date']->sec;
 			break;
-			default : 
-				throw new Exception("Unsupported placeholder " . $place_holder_key . ", in parameter " . isset($param['template_tag'])) ? $param['template_tag'] : $param['param'];
+			default:
+				$plugin_prefix = "plugin_";
+				if (strpos($place_holder_key, $plugin_prefix) === 0) { // Checks if placeholder starts with "plugin_"
+					$actual_attribute_key = substr($place_holder_key, strlen($plugin_prefix));
+					if (!is_null($invoice) && isset($invoice['attributes'][$actual_attribute_key])) {
+						return $invoice['attributes'][$actual_attribute_key];
+					} else {
+						throw new Exception("Plugin-specific placeholder '" . $place_holder_key . "' requires 'attributes." . $actual_attribute_key . "' in invoice, but it's missing for " . ($invoice['aid'] ?? 'N/A') . " in " . $manager_params['event'] . " timing.");
+					}
+				}
+				throw new Exception("Unsupported placeholder " . $place_holder_key . ", in parameter " . (isset($param['template_tag']) ? $param['template_tag'] : $param['param']));
 			endswitch;
 	}
 
@@ -738,7 +756,7 @@ class Report {
         switch ($paramObj['type']) {
             case 'date':
                 $dateFormat = isset($paramObj['format']) ? $paramObj['format'] : Billrun_Base::base_datetimeformat;
-				if (preg_match('/^\[\[/', $paramObj['value'])) {
+				if (is_string($paramObj['value']) && preg_match('/^\[\[/', $paramObj['value'])) {
 					$dateValue = $this->getPlaceHolderValue($paramObj, $manager_params);
 				} elseif (is_numeric($paramObj['value'])) {
 					$dateValue = $paramObj['value'];
@@ -781,7 +799,7 @@ class Report {
 
 	protected function getNumberOrStringTranslationValue($param, $manager_params = []) {
 		$value = isset($param['value']) ? $param['value'] : "";
-		if (preg_match('/^\[\[/', $param['value'])) {
+		if (is_string($param['value']) && preg_match('/^\[\[/', $param['value'])) {
 			$value = $this->getPlaceHolderValue($param, $manager_params);
 		} else {
 			if ($param['type'] == 'string' && isset($param['format']) && $param['format'] == 'billrun_key') {

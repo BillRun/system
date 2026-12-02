@@ -36,7 +36,6 @@ class Billrun_EventsManager {
 	 * @var Billrun_EventsManager
 	 */
 	protected static $instance;
-	protected $eventsSettings;
 	protected static $allowedExtraParams = array('aid' => 'aid', 'sid' => 'sid', 'stamp' => 'line_stamp', 'row' => 'row');
 	protected $notifyHash;
 	protected $eventsSettingsCache = [];
@@ -45,10 +44,15 @@ class Billrun_EventsManager {
 	 * @var Mongodloid_Collection
 	 */
 	protected static $collection;
+	
+	/**
+	 * @var Mongodloid_Collection
+	 */
+	protected $eventsSettingsCollection;
 
 	private function __construct($params = array()) {
-		$this->eventsSettings = Billrun_Factory::config()->getConfigValue('events', []);
 		self::$collection = Billrun_Factory::db()->eventsCollection();
+		$this->eventsSettingsCollection = Billrun_Factory::db()->eventsettingsCollection();
 	}
 
 	public static function getInstance($params) {
@@ -61,14 +65,25 @@ class Billrun_EventsManager {
 	public function getEventsSettings($type, $activeOnly = true) {
 		$cacheKey = $type.$activeOnly;
 		if(empty($this->eventsSettingsCache[$cacheKey])) {
-			$events = Billrun_Util::getIn($this->eventsSettings, $type, []);
-			if (!$activeOnly) {
-				$this->eventsSettingsCache[$cacheKey] = $events;
-			} else {
-				$this->eventsSettingsCache[$cacheKey] = array_filter($events, function ($event) {
-					return isset($event['active']) ? !empty($event['active']) : true;
-				});
+			// backward compatibility: event definitions that were not migrated yet are still under config "events"
+			$events = Billrun_Factory::config()->getConfigValue('events.' . $type, []);
+			if (empty($events)) {
+				$now = new Mongodloid_Date();
+				$query = [
+					'type' => $type,
+					'from' => ['$lte' => $now],
+					'to' => ['$gte' => $now],
+				];
+				foreach ($this->eventsSettingsCollection->query($query)->cursor() as $event) {
+					$events[] = $event->getRawData();
+				}
 			}
+			if ($activeOnly) {
+				$events = array_values(array_filter($events, function ($event) {
+					return isset($event['active']) ? !empty($event['active']) : true;
+				}));
+			}
+			$this->eventsSettingsCache[$cacheKey] = $events;
 		}
 		return $this->eventsSettingsCache[$cacheKey];
 	}
@@ -81,7 +96,7 @@ class Billrun_EventsManager {
 		
 		foreach ($eventSettings as $event) {
 			$conditionSettings = [];
-			foreach ($event['conditions'] as $rawsEventSettings) {
+			foreach ($event['conditions'] as $conditionsIndex => $rawsEventSettings) {
 				$conditionSettings = [];
 				$additionalEventData = array(
 					'unit' => $rawsEventSettings['unit'] ?? '',
@@ -91,16 +106,24 @@ class Billrun_EventsManager {
 					'value' => $rawsEventSettings['value'] ?? '',
 				);
 				$pathsMatched = [];
-				
-				if (!isset($rawsEventSettings['paths'])) { // BC
-					$path = isset($rawsEventSettings['path']) ? $rawsEventSettings['path'] : '';
-					$rawsEventSettings['paths'] = [
+				if(isset($rawsEventSettings['all_groups']) && $rawsEventSettings['all_groups'] === true && $eventType == 'balance') {
+					Billrun_Factory::log('Create All Groups Event, code: ' . $event['event_code'] . ' description : ' .  $event['event_description'], Billrun_Log::DEBUG);
+					$rawsEventSettingsPaths = $this->createPathsByBalance($rawsEventSettings, $extraParams, $entityBefore, $entityAfter);
+					unset($event['conditions'][$conditionsIndex]['paths']);
+					unset($event['conditions'][$conditionsIndex]['unit']);
+					unset($event['conditions'][$conditionsIndex]['usaget']);
+				}else{
+					$rawsEventSettingsPaths = $rawsEventSettings['paths'];
+				}
+				if (!isset($rawsEventSettingsPaths)) { // BC
+					$path = isset($rawsEventSettingsPaths) ? $rawsEventSettingsPaths : '';
+					$rawsEventSettingsPaths = [
 						['path' => $path],
 					];
-					unset($rawsEventSettings['path']);
+					unset($rawsEventSettingsPaths);
 				}
-				
-				foreach($rawsEventSettings['paths'] as $rawEventSettings) {
+		
+				foreach($rawsEventSettingsPaths as $rawEventSettings) {
 					$rawEventSettings = array_merge($rawEventSettings, $additionalEventData);
 					if (isset($rawEventSettings['entity_type']) && $rawEventSettings['entity_type'] !== $eventType) {
 						$conditionEntityAfter = $conditionEntityBefore = $additionalEntities[$rawEventSettings['entity_type']];
@@ -113,6 +136,11 @@ class Billrun_EventsManager {
 						$path_data = ['event_settings' => $rawEventSettings, 'extra_values' => $extraValues];
 						$path_stamp = Billrun_Util::generateArrayStamp($path_data);
 						$pathsMatched[$path_stamp] = $path_data;
+						$event['matched_path'] = [
+							'path' => $rawEventSettings['path'], 
+							'total_path' => $rawEventSettings['total_path'],
+							'related_entities' => $rawEventSettings['related_entities']
+						];
 					}
 				}
 				
@@ -126,6 +154,46 @@ class Billrun_EventsManager {
 			}
 		}
 
+	}
+
+	/**
+	 * Create groups paths by the balance entity 
+	 * @param array $rawEventSettings
+	 * @param array $extraParams
+	 * @param array $entityBefore
+	 * @param array $entityAfter
+	 * @return array paths.
+	 */
+	protected function createPathsByBalance($rawEventSettings, $extraParams, $entityBefore, $entityAfter){
+		$paths = [];
+		$eventPropertyType =  $rawEventSettings['property_type'];
+		if(!isset($eventPropertyType)){
+			Billrun_Factory::log('Event property type empty '. print_R($rawEventSettings, 1), Billrun_Log::NOTICE);
+			return $paths;
+		}
+		$entity = $this->getWhichEntity($rawEventSettings, $entityBefore, $entityAfter);
+		if(!isset($entity)){
+			Billrun_Factory::log('Event balance not found. before: ' . print_R($entityBefore, 1) . ' after: '  . print_R($entityAfter, 1) , Billrun_Log::NOTICE);
+			return $paths;
+		}
+		$serviceName = $entity['service_name'];
+		$groups = 	$entity['balance']['groups'];
+		$rowUsaget = $extraParams['row']['usaget'];
+		$rowPropertyType = Billrun_Utils_Units::getPropertyTypeByUsaget($rowUsaget);
+		Billrun_Factory::log('Finding relevant groups of property type: '  . $rowPropertyType . ' by balance id: ' .$entity['_id'] , Billrun_Log::DEBUG);
+		$groupKeys = [];
+		foreach ($groups as $groupKey => $group) {
+			$groupPath = [];
+			if($eventPropertyType === $rowPropertyType){
+				$groupPath['path'] = 'balance.groups.' . $groupKey . '.usagev';
+				$groupPath['total_path'] = 'balance.groups.' . $groupKey . '.total';
+				$groupPath['related_entities'] = [['type' => 'service', 'key' => $serviceName], ['type' => 'group', 'key' => $groupKey]];
+				$paths[] = $groupPath;
+				$groupKeys [] = $groupKey;
+			}
+		}
+		Billrun_Factory::log('Find relevant groups: '  . implode($groupKeys, ", ") , Billrun_Log::DEBUG);
+		return $paths;
 	}
 
 	protected function getValuesPerCondition($condition, $rawEventSettings, $entityBefore, $entityAfter) {
@@ -212,7 +280,7 @@ class Billrun_EventsManager {
 				if (intval($valueBefore) == intval($valueAfter)) {
 					return false;
 				}
-				$thresholdIncreasing = $rawValueAfter - ($rawValueAfter % $eventValue);
+				$thresholdIncreasing = $rawValueAfter - fmod($rawValueAfter, $eventValue);
 				$extraValues['reached_constant'] = ($rawValueBefore < $rawValueAfter) ? $thresholdIncreasing : $thresholdIncreasing + $eventValue;
 				
 				return $extraValues;
@@ -266,6 +334,7 @@ class Billrun_EventsManager {
 
 	public function saveEvent($eventType, $rawEventSettings, $entityBefore, $entityAfter, $conditionSettings, $extraParams = array(), $extraValues = array()) {
 		$event = $rawEventSettings;
+		unset($event['_id'], $event['from'], $event['to'], $event['type']);
 		$event['event_type'] = $eventType;
 		$event['creation_time'] = new Mongodloid_Date();
 //		$event['value_before'] = $valueBefore;
@@ -461,24 +530,25 @@ class Billrun_EventsManager {
 	protected function sendEmailNotification($emailNotifications) {
 		foreach ($emailNotifications as $eventType => $eventTypeEmailNotification) {
 			$emailTemplateName = "{$eventType}_notification";
-			$emailTemplateConfig = Billrun_Factory::config()->getConfigValue('email_templates.' . $emailTemplateName, []);
+			$emailTemplateConfig = Billrun_Util::findMatchingEmailTemplate($emailTemplateName);
 			$subject = Billrun_Util::getIn($emailTemplateConfig, 'subject', '');
 			$body = Billrun_Util::getIn($emailTemplateConfig, 'content', '');
-			foreach ($eventTypeEmailNotification as $eventCode => $eventCodeEmailNotification) {
+			foreach ($eventTypeEmailNotification as $key => $keyEmailNotification) {
 				$fraudEventDetails = [];
-				foreach ($eventCodeEmailNotification['aids'] as $aid => $sids) {
+				foreach ($keyEmailNotification['aids'] as $aid => $sids) {
 					$sids = implode(', ', $sids);
-					$fraudEventDetails[] = "Account id: {$aid}, Subscriber ids: {$sids}, {$eventCodeEmailNotification['desc']}";
+					$fraudEventDetails[] = "Account id: {$aid}, Subscriber ids: {$sids}, {$keyEmailNotification['desc']}";
 				}
 				$subjectTranslations = [
-					'event_code' => $eventCode,
+					'event_code' => $keyEmailNotification['event_code'],
+					'key' => $key,
 				];
 				$bodyTranslations = [
 					'fraud_event_details' => implode(PHP_EOL, $fraudEventDetails),
 				];
 				$subject = Billrun_Util::translateTemplateValue($subject, $subjectTranslations);
 				$body = Billrun_Util::translateTemplateValue($body, $bodyTranslations);
-				$recipients = Billrun_Util::getIn($eventCodeEmailNotification, 'recipients');
+				$recipients = Billrun_Util::getIn($keyEmailNotification, 'recipients');
 				Billrun_Util::sendMail($subject, $body, $recipients);
 			}
 		}
@@ -495,28 +565,29 @@ class Billrun_EventsManager {
 		foreach ($events as $event) {
 			if ($this->shouldSendEmailNotification($event)) {
 				$eventType = $event['event_type'];
-				$eventCode = $event['event_code'];
+				$key = $event['key'] ?? $event['event_code'];
 				$aid = $event['extra_params']['aid'];
 				$sid = $event['extra_params']['sid'];
-				
-				$eventToNotify = Billrun_Util::getIn($emailNotifications, [$eventType, $eventCode], []);
+
+				$eventToNotify = Billrun_Util::getIn($emailNotifications, [$eventType, $key], []);
 				if (empty($eventToNotify)) {
 					$eventToNotify = [
+						'event_code' => $event['event_code'],
 						'desc' => $this->getEventDescription($event),
 						'recipients' => $this->getEventRecipients($event),
 						'aids' => [],
 					];
-					Billrun_Util::setIn($emailNotifications, [$eventType, $eventCode], $eventToNotify);
+					Billrun_Util::setIn($emailNotifications, [$eventType, $key], $eventToNotify);
 				}
-				
+
 				$sids = Billrun_Util::getIn($eventToNotify, ['aids', $aid], []);
 				$sids[] = $sid;
-				Billrun_Util::setIn($emailNotifications, [$eventType, $eventCode, 'aids', $aid], $sids);
+				Billrun_Util::setIn($emailNotifications, [$eventType, $key, 'aids', $aid], $sids);
 			}
 		}
 		if (!empty($emailNotifications)) {
 			$this->sendEmailNotification($emailNotifications);
 		}
 	}
-	
+
 }

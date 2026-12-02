@@ -151,6 +151,9 @@ class Models_Entity {
 	 * @var Boolean
 	 */
 	protected $is_import = false;
+
+
+	protected $output = [];
 	public static function getInstance($params) {
 		$modelPrefix = 'Models_';
 		$className = $modelPrefix . ucfirst($params['collection']);
@@ -183,14 +186,16 @@ class Models_Entity {
 		$query = isset($params['request']['query']) ? @json_decode($params['request']['query'], TRUE) : array();
 		$update = isset($params['request']['update']) ? @json_decode($params['request']['update'], TRUE) : array();
 		$this->originalUpdate = $update;
-		$options = isset($params['request']['options']) ? @json_decode($params['request']['options'], TRUE) : array();
+		$options = !empty($params['request']['options']) ? @json_decode($params['request']['options'], TRUE) : array();
 		if (json_last_error() != JSON_ERROR_NONE) {
 			throw new Billrun_Exceptions_Api(0, array(), 'Input parsing error');
 		}
 
 		$customFields = $this->getCustomFields($update);
 		$duplicateCheck = isset($this->config['duplicate_check']) ? $this->config['duplicate_check'] : array();
-		$config = array_merge(array('fields' => Billrun_Factory::config()->getConfigValue($this->getCustomFieldsPath(), [])), $this->config[$this->action]);
+		$fieldConfig = array('fields' => Billrun_Factory::config()->getConfigValue($this->getCustomFieldsPath(), []));
+		$actionConfig = $this->config[$this->action];
+		$config = array_merge($fieldConfig, is_array($actionConfig) ? $actionConfig : []);
 		list($translatedQuery, $translatedUpdate, $translatedQueryOptions) = $this->validateRequest($query, $update, $this->action, $config, 999999, true, $options, $duplicateCheck, $customFields);
 		$this->setQuery($translatedQuery);
 		$this->setUpdate($translatedUpdate);
@@ -214,6 +219,35 @@ class Models_Entity {
 
 		//transalte all date fields
 		Billrun_Utils_Mongo::convertQueryMongodloidDates($this->update);
+
+		if (in_array($this->collectionName, ['services', 'plans', 'rates'])) {
+			$this->validateRoundingRules();
+		}
+	}
+
+
+	/**
+	 * Verify entity has all Rounding Rules required parameters.
+	 */
+	protected function validateRoundingRules() {
+		$rounding_rules = Billrun_Util::getIn($this->update, 'rounding_rules', null);
+		if (!empty($rounding_rules)) {
+			$rounding_stage = Billrun_Util::getIn($rounding_rules, 'rounding_stage', 'None');
+			$rounding_type = Billrun_Util::getIn($rounding_rules, 'rounding_type', 'None');
+			$rounding_decimals = Billrun_Util::getIn($rounding_rules, 'rounding_decimals', null);
+			if ($rounding_stage !== 'None') {
+				if (empty($rounding_stage)) {
+					throw new Billrun_Exceptions_Api(0, array(), 'Rounding rules must have rounding amount to round');
+				}
+				if (empty($rounding_type) || $rounding_type === 'None' | !in_array($rounding_type, ['down', 'up', 'nearest'])) {
+					throw new Billrun_Exceptions_Api(0, array(), 'Rounding rules must have rounding type');
+				}
+				if (is_null($rounding_decimals) || $rounding_decimals == '') {
+					throw new Billrun_Exceptions_Api(0, array(), "Rounding rules must have rounding decimal");
+				}
+			}
+		}
+		return true;
 	}
 
 	/**
@@ -261,9 +295,13 @@ class Models_Entity {
 			$multipleFields[$fieldName] = Billrun_Util::getFieldVal($customField['multiple'], false);
 		}
 
-		$defaultFields = array_column($this->config[$this->action]['update_parameters'], 'name');
-		if (is_null($defaultFields)) {
+		if (!isset($this->config[$this->action]['update_parameters'])) {
 			$defaultFields = array();
+		} else {
+			$defaultFields = array_column($this->config[$this->action]['update_parameters'], 'name');
+			if (is_null($defaultFields)) {
+				$defaultFields = array();
+			}
 		}
 		$customFields = array_diff($additionalFields, $defaultFields);
 //		print_R($customFields);
@@ -279,7 +317,7 @@ class Models_Entity {
 			if (!is_null($selectOptionsFields[$field])) {
 				$selectOptions = is_string($selectOptionsFields[$field]) ? explode(",", $selectOptionsFields[$field]) : $selectOptionsFields[$field];
 				$isMultiple = $multipleFields[$field];
-				if ((!$isMultiple && !in_array($val, $selectOptions)) || ($isMultiple && array_diff($val, $selectOptions))) {
+				if ((!$isMultiple && !in_array($val, $selectOptions)) || ($isMultiple && array_diff($val ?? [], $selectOptions))) {
 					if(!$mandatoryFields[$field] && empty($val)){
 						$val = null;
 					}else{
@@ -287,23 +325,48 @@ class Models_Entity {
 					}
 				}
 			}
+			$isEncrypted = ($fieldTypes[$field] === 'encrypted');
 			if (!is_null($val)) {
-				Billrun_Util::setIn($this->update, $field, $val);
+				$this->setUpdateFieldValue($field, $val, $isEncrypted);
 			} else if ($this->action === 'create' && !is_null($defaultFieldsValues[$field])) {
-				Billrun_Util::setIn($this->update, $field, $defaultFieldsValues[$field]);
+				$this->setUpdateFieldValue($field, $defaultFieldsValues[$field], $isEncrypted);
 			}
 		}
 //		print_R($this->update);die;
 	}
 
+	/**
+	 * set a CUSTOM field value on the update document, encrypting it when the
+	 * field is of type=encrypted.
+	 *
+	 * Encryption ownership: custom fields (config.<collection>.fields) are the
+	 * ONLY fields routed here - they bypass the translator pipeline. Fields
+	 * declared in update_parameters are encrypted by Api_Translator_EncryptedModel
+	 * instead, and the two sets are mutually exclusive (addCustomFields() computes
+	 * custom fields as array_diff(custom, update_parameters)). So a field is
+	 * encrypted by exactly one path; encryptValue() is idempotent (isEncrypted
+	 * guard) regardless, so even an overlap could not double-encrypt.
+	 *
+	 * @param string $field
+	 * @param mixed $value plaintext value
+	 * @param boolean $isEncrypted
+	 */
+	protected function setUpdateFieldValue($field, $value, $isEncrypted) {
+		Billrun_Util::setIn($this->update, $field, $isEncrypted ? Billrun_Utils_Encryption::encryptValue($value) : $value);
+	}
+
 	protected function hasEntitiesWithSameUniqueFieldValue($data, $field, $val, $fieldType = 'string') {
+		Billrun_Factory::log('Running hasEntitiesWithSameUniqueFieldValue for field ' . $field . ' and value ' . $val, Zend_Log::DEBUG);
 		$nonRevisionsQuery = $this->getNotRevisionsOfEntity($data);
 		if ($fieldType == 'ranges') {
 			$uniqueQuery = Api_Translator_RangesModel::getOverlapQuery($field, $val);
 		} else if (is_array($val)) {
-			$uniqueQuery = array($field => array('$in' => $val)); // not revisions of same entity, but has same unique value
+			// encryption is deterministic, so the stored ciphertext can be matched by encrypting each value
+			$matchVals = $fieldType === 'encrypted' ? array_map(array('Billrun_Utils_Encryption', 'encryptValue'), $val) : $val;
+			$uniqueQuery = array($field => array('$in' => $matchVals)); // not revisions of same entity, but has same unique value
 		} else {
-			$uniqueQuery = array($field => $val); // not revisions of same entity, but has same unique value
+			$matchVal = $fieldType === 'encrypted' ? Billrun_Utils_Encryption::encryptValue($val) : $val;
+			$uniqueQuery = array($field => $matchVal); // not revisions of same entity, but has same unique value
 		}
 		$startTime = strtotime(isset($data['from'])? $data['from'] : $this->getDefaultFrom());
 		$endTime = strtotime(isset($data['to'])? $data['to'] : $this->getDefaultTo());
@@ -313,7 +376,7 @@ class Models_Entity {
 			$query['$and'][] = $nonRevisionsQuery;
 		}
 
-		return $this->collection->query($query)->count() > 0;
+		return !$this->collection->query($query)->cursor()->limit(1)->current()->isEmpty();
 	}
 
 	/**
@@ -391,8 +454,12 @@ class Models_Entity {
 			$status = $this->insert($this->update);
             $this->after = $this->update;
 			$this->fixEntityFields($this->before);
-			$this->trackChanges($this->update['_id']);
-			return isset($status['ok']) && $status['ok'];
+			$this->trackChanges($this->update['_id'] ?? null);
+			$res = isset($status['ok']) && $status['ok'];
+			if($res == 1){
+				$this->applyCacheChange();
+			}
+			return $res;
 		} else {
 			throw new Billrun_Exceptions_Api(0, array(), 'Entity already exists');
 		}
@@ -409,6 +476,7 @@ class Models_Entity {
 		$this->checkUpdate();
 		$this->fixEntityFields($this->before);
 		$this->trackChanges($this->query['_id']);
+		$this->applyCacheChange();
 		return true;
 	}
 
@@ -418,6 +486,8 @@ class Models_Entity {
 	public function permanentChange() {
 		$this->setReadPrefForAction(__FUNCTION__);
 		Billrun_Factory::log("Performs the permanentchange action", Zend_Log::DEBUG);
+		$updatedRevisionsCount = 0;
+		$createdRevisionsCount = 0;
 		$this->action = 'permanentchange';
 		if (!$this->query || empty($this->query) || !isset($this->query['_id'])) {
 			return;
@@ -438,34 +508,56 @@ class Models_Entity {
 			if($this->before === null){
 				throw new Exception('No entity before the change was found. Query: ' . json_encode($this->query));
 			}
-                        $newRevision = $this->before->getRawData();
-                        $newRevision['to'] = $this->update['from'];
-                        $key = $this->before[$field];
-                        Billrun_AuditTrail_Util::trackChanges($this->action, $key, $this->entityName, $this->before->getRawData(), $newRevision);
+			$newRevision = $this->before->getRawData();
+			$newRevision['to'] = $this->update['from'];
+			$key = $this->before[$field];
+			Billrun_AuditTrail_Util::trackChanges($this->action, $key, $this->entityName, $this->before->getRawData(), $newRevision);
+			$this->applyCacheChange($newRevision, $this->before->getRawData());
 			$prevEntity = $this->before->getRawData();
 			unset($prevEntity['_id']);
 			$prevEntity['from'] = $this->update['from'];
 			$this->insert($prevEntity);
+			$createdRevisionsCount++;
 		}
-		$beforeChangeRevisions = $this->collection->query($permanentQuery)->cursor();
-		$oldRevisions = iterator_to_array($beforeChangeRevisions);
+		$beforeChangeRevisions = $this->collection->query($permanentQuery)->cursor()->setReadPreference('RP_PRIMARY');
+		$oldRevisions = array_map(function ($e) {return $e->getRawData();}, iterator_to_array($beforeChangeRevisions));
 		$this->collection->update($permanentQuery, $permanentUpdate, array('multiple' => true));
-		$afterChangeRevisions = $this->collection->query($permanentQuery)->cursor();
+		$afterChangeRevisions = $this->collection->query($permanentQuery)->cursor()->setReadPreference('RP_PRIMARY');
 		$this->fixEntityFields($this->before);
+		$newRevisions = [];
+		// Map and validate new revisions
+		$first = true;
+
+
 		foreach ($afterChangeRevisions as $newRevision) {
+			if($first){
+				$this->after = $newRevision;
+				$first = false;
+			}
+
 			$currentId = $newRevision['_id']->getMongoId()->{'$id'};
 			$oldRevision = $oldRevisions[$currentId];
 			
 			$key = $oldRevision[$field];
-			if($oldRevision === null){
-				throw new Exception('No old revision was found. Query: ' . json_encode($permanentQuery));
+			if ($oldRevision === null){
+				Billrun_Factory::log('No old revision was found. Query: ' . json_encode($permanentQuery), Zend_Log::ALERT);
+			}else{
+				$updatedRevisionsCount++;
 			}
 			if ($newRevision === null){
-				throw new Exception('No new revision was found after updating these relevant revisions: ' . json_encode($permanentQuery) . ', with this update : ' . json_encode($permanentUpdate));
+				Billrun_Factory::log('No new revision was found after updating these relevant revisions: ' . json_encode($permanentQuery) . ', with this update : ' . json_encode($permanentUpdate), Zend_Log::ALERT);
 			}
-			Billrun_AuditTrail_Util::trackChanges($this->action, $key, $this->entityName, $oldRevision->getRawData(), $newRevision->getRawData());
+			$newRevisions[$currentId] = $newRevision->getRawData();
+			$this->applyCacheChange($newRevision, $oldRevision);
 		}
+		$this->output['totalUpdated'] = $updatedRevisionsCount;
+		$this->output['totalCreated'] = $createdRevisionsCount;
+		Billrun_AuditTrail_Util::trackMultipleChanges($this->action, $field, $this->entityName, $oldRevisions, $newRevisions);
 		return true;
+	}
+
+	public function getMoreOutputFileds(){
+		return $this->output;
 	}
 
 	protected function getPermanentChangeQuery() {
@@ -590,9 +682,10 @@ class Models_Entity {
 //		$oldId = $this->query['_id'];
 		unset($this->update['_id']);
 		$status = $this->insert($this->update);
-		$newId = $this->update['_id'];
+		$newId = $this->update['_id'] ?? null;
 		$this->fixEntityFields($this->before);
 		$this->trackChanges($newId);
+		$this->applyCacheChange();
 		return isset($status['ok']) && $status['ok'];
 	}
 
@@ -626,7 +719,7 @@ class Models_Entity {
 	 * @return unix timestamp
 	 */
 	public static function getMinimumUpdateDate($invoicing_day = null) {	
-		if (empty(self::$minUpdateDatetime)) {
+		if (empty(self::$minUpdateDatetime) || (!is_null($invoicing_day) && empty(self::$minUpdateDatetime[$invoicing_day]))) {
 			if (!Billrun_Factory::config()->isMultiDayCycle() && is_null($invoicing_day)) {
 				self::$minUpdateDatetime[0] = ($billrunKey = Billrun_Billingcycle::getLastNonRerunnableCycle()) ? Billrun_Billingcycle::getEndTime($billrunKey) : 0;
 			} else {
@@ -741,7 +834,7 @@ class Models_Entity {
 			return false;
 		}
 		$this->trackChanges(null); // assuming remove by _id
-
+		$this->applyCacheChange();
 		if ($this->shouldReopenPreviousEntry()) {
 			return $this->reopenPreviousEntry();
 		}
@@ -786,6 +879,7 @@ class Models_Entity {
 		}
 		$this->fixEntityFields($this->before);
 		$this->trackChanges($this->query['_id']);
+		$this->applyCacheChange();
 		return true;
 	}
 
@@ -839,6 +933,7 @@ class Models_Entity {
 		$newId = $this->update['_id'];
 		$this->fixEntityFields($this->before);
 		$this->trackChanges($newId);
+		$this->applyCacheChange();
 		return isset($status['ok']) && $status['ok'];
 	}
 
@@ -910,7 +1005,7 @@ class Models_Entity {
 			$this->updateCreationTime($keyField, $edge);
 		}
 		$this->trackChanges($this->query['_id']);
-
+		$this->applyCacheChange();
 		if (!empty($followingEntry) && !$followingEntry->isEmpty() && ($this->before[$edge]->sec === $followingEntry[$otherEdge]->sec)) {
 			$this->setQuery(array('_id' => $followingEntry['_id']->getMongoID()));
 			$this->setUpdate(array($otherEdge => new Mongodloid_Date($this->update[$edge]->sec)));
@@ -1193,7 +1288,7 @@ class Models_Entity {
 				'$nin' => $ignoreIds,
 			);
 		}
-		return $query ? !$this->collection->query($query)->count() : TRUE;
+		return $query ? $this->collection->query($query)->cursor()->limit(1)->current()->isEmpty() : TRUE;
 	}
 
 	/**
@@ -1286,7 +1381,7 @@ class Models_Entity {
 			$query[$fieldName] = $record[$fieldName];
 		}
 		$recordCollection = Billrun_Factory::db()->{$collection . 'Collection'}();
-		return $recordCollection->query($query)->count() === 0;
+		return $recordCollection->query($query)->cursor()->limit(1)->current()->isEmpty();
 	}
 
 	/**
@@ -1400,4 +1495,7 @@ class Models_Entity {
 		}
 	}
 
+	protected function applyCacheChange($new = null, $old = null) {
+
+	}
 }

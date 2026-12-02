@@ -52,7 +52,7 @@ const mapStateToProps = (state, props) => {
     disableTitle: inConfigOptionBlackList(fieldTypeConfig, 'title') || !isEditableFiledProperty(item, editable, 'title'),
     disableFieldName: mode !== 'create',
     disableUnique: inConfigOptionBlackList(fieldTypeConfig, 'unique') || !isEditableFiledProperty(item, editable, 'unique'),
-    disableMandatory: inConfigOptionBlackList(fieldTypeConfig, 'mandatory') || !isEditableFiledProperty(item, editable, 'mandatory') || item.get('unique', false),
+    disableMandatory: inConfigOptionBlackList(fieldTypeConfig, 'mandatory') || !isEditableFiledProperty(item, editable, 'mandatory') ,
     disableFieldType: inConfigOptionBlackList(fieldTypeConfig, 'type') || !isEditableFiledProperty(item, editable, 'type'),
     disabledEditable: inConfigOptionBlackList(fieldTypeConfig, 'editable') || !isEditableFiledProperty(item, editable, 'editable'),
     disabledDisplay: inConfigOptionBlackList(fieldTypeConfig, 'display') || !isEditableFiledProperty(item, editable, 'display'),
@@ -96,21 +96,13 @@ const mapDispatchToProps = (dispatch, {
 
   onChangeEntityField: (path, value) => {
     // if change default value, remove property in defaultvalue removed
-    if (['description', 'help'].includes(path[0]) && value === '') {
+    if (['description', 'help', 'category'].includes(path[0]) && value === '') {
       removeField(path);
     } else if (path[0] === 'default_value') {
       if (item.get('type', 'text') === 'ranges' && value.isEmpty()) {
         removeField('default_value');
       } else if (value === '') {
         removeField('default_value');
-      } else {
-        updateField(path, value);
-      }
-    } else if (path[0] === 'category') {
-      if (item.get('type', 'text') === 'ranges' && value.isEmpty()) {
-        removeField('category');
-      } else if (value === '') {
-        removeField('category');
       } else {
         updateField(path, value);
       }

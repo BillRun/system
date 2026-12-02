@@ -38,6 +38,13 @@ class Models_Action_Get extends Models_Action {
 	 * @var array
 	 */
 	protected $sort = array();
+
+	/**
+	 * Flag to indicate if revision info should be processed.
+	 * Set by prepareProjection() and used by processResults().
+	 * @var bool
+	 */
+	protected $revisionInfoRequested = false;
 	
 	protected function __construct(array $params = array()) {
 		if (isset($params['request'])) {
@@ -76,48 +83,22 @@ class Models_Action_Get extends Models_Action {
 	 */
 	protected function runQuery() {
 
-		if (isset($this->request['project'])) {
-			$project = (array) json_decode($this->request['project'], true);
-			$revision_info = !empty($project['revision_info']);
-			unset($project['revision_info']);
-			// if revision_info requested, all entity unique fields are required for query
-			if($revision_info){
-				$uniqueFields = Billrun_Factory::config()->getConfigValue("billapi.{$this->request['collection']}.duplicate_check", array());
-				foreach ($uniqueFields as $fieldName) {
-					$project[$fieldName] = 1;
-				}
-			}
-		} else {
-			$revision_info = true;
-			$project = array();
-		}
-		Billrun_Factory::log("Billapi get runs query: " .json_encode($this->query), Zend_Log::DEBUG);
-		$ret = $this->collectionHandler->find($this->query, $project);
+		$project = $this->prepareProjection();
+
+		Billrun_Factory::log("Billapi get runs query: " . json_encode($this->query), Zend_Log::DEBUG);
+		$cursor = $this->collectionHandler->find($this->query, $project);
 
 		if ($this->size != 0) {
-			$ret->limit($this->size + 1); // the +1 is to indicate if there is next page
+			$cursor->limit($this->size + 1);
 		}
-
 		if ($this->page != 0) {
-			$ret->skip($this->page * $this->size);
+			$cursor->skip($this->page * $this->size);
 		}
-
 		if (!empty($this->sort)) {
-			$ret->sort((array) $this->sort);
+			$cursor->sort((array) $this->sort);
 		}
 
-		$records = array_values(iterator_to_array($ret));
-		Billrun_Factory::log('Billapi get received ' . count($records) . " results", Zend_Log::DEBUG);
-		foreach($records as  &$record) {
-			if (isset($record['invoice_id'])) {
-				$record['invoice_id'] = (int)$record['invoice_id'];
-			}
-			if ($revision_info && isset($record['from'], $record['to'])) {
-				$record = Models_Entity::setRevisionInfo($record, $this->getCollectionName(), $this->request['collection']);
-			}
-			$record = Billrun_Utils_Mongo::recursiveConvertRecordMongodloidDatetimeFields($record, $this->getDateFields());
-		}
-		return $records;
+		return $this->processResults($cursor);
 	}
 	
 	/**
@@ -141,6 +122,34 @@ class Models_Action_Get extends Models_Action {
 		$date_fields_names = array_unique(array_merge($default, $config_date_fields));
 		return $date_fields_names;
 	}
+
+	/**
+	 * gets the names of the fields that are stored encrypted and need to be
+	 * decrypted before being returned. Mirrors getDateFields(): collects from
+	 * both the custom fields config (keyed by 'field_name') and the action
+	 * update_parameters config (keyed by 'name').
+	 *
+	 * @return array
+	 */
+	protected function getEncryptedFields() {
+		$encrypted_fields = array();
+		if (!empty($this->request['collection'])) {
+			$data['collection'] = $this->request['collection'];
+			$data['no_init'] = true;
+			$entityModel = Models_Entity::getInstance($data);
+			$config = Billrun_Factory::config()->getConfigValue("billapi.{$this->request['collection']}", array());
+			$custom_fields = Billrun_Factory::config()->getConfigValue($entityModel->getCustomFieldsPath(), []);
+			$encrypted_custom = array_column(array_filter($custom_fields, function($field) {
+				return Billrun_Util::getFieldVal($field['type'], 'string') === 'encrypted';
+			}), 'field_name');
+			$update_parameters = Billrun_Util::getIn($config, array($this->request['action'], 'update_parameters'), array());
+			$encrypted_params = array_column(array_filter($update_parameters, function($field) {
+				return Billrun_Util::getFieldVal($field['type'], 'string') === 'encrypted';
+			}), 'name');
+			$encrypted_fields = array_values(array_unique(array_merge($encrypted_custom, $encrypted_params)));
+		}
+		return $encrypted_fields;
+	}
 	
 	/**
 	 * add option to query also by custom fields
@@ -151,10 +160,12 @@ class Models_Action_Get extends Models_Action {
 		$customFields = Billrun_Factory::config()->getConfigValue("$customFieldsKey.fields", array());
 		foreach ($customFields as $field) {
 			if (Billrun_Util::getFieldVal($field['searchable'], false)) {
+				$isEncrypted = (Billrun_Util::getFieldVal($field['type'], 'string') === 'encrypted');
 				$ret [] = array(
 					'name' => $field['field_name'],
-					//changed to array to allow search from UI by regex
-					'type' => 'array', //$this->getCustomFieldType($field),
+					// encrypted fields are matched by blind index (exact match);
+					// others use array to allow search from UI by regex
+					'type' => $isEncrypted ? 'encrypted' : 'array', //$this->getCustomFieldType($field),
 				);
 			}
 		}
@@ -183,6 +194,43 @@ class Models_Action_Get extends Models_Action {
 	 */
 	public function getSize() {
 		return $this->size;
+	}
+
+	protected function prepareProjection() {
+		if (isset($this->request['project'])) {
+			$project = (array) json_decode($this->request['project'], true);
+			$this->revisionInfoRequested = !empty($project['revision_info']);
+			unset($project['revision_info']);
+			if ($this->revisionInfoRequested) {
+				$uniqueFields = Billrun_Factory::config()->getConfigValue("billapi.{$this->request['collection']}.duplicate_check", array());
+				foreach ($uniqueFields as $fieldName) {
+					$project[$fieldName] = 1;
+				}
+			}
+		} else {
+			$this->revisionInfoRequested = true;
+			$project = array();
+		}
+		return $project;
+	}
+
+	protected function processResults(Mongodloid_Cursor $cursor) {
+		$records = array_values(iterator_to_array($cursor));
+		Billrun_Factory::log('Billapi get received ' . count($records) . " results", Zend_Log::DEBUG);
+		$encryptedFields = $this->getEncryptedFields();
+		foreach($records as  &$record) {
+			if (isset($record['invoice_id'])) {
+				$record['invoice_id'] = (int)$record['invoice_id'];
+			}
+			if ($this->revisionInfoRequested && isset($record['from'], $record['to'])) {
+				$record = Models_Entity::setRevisionInfo($record, $this->getCollectionName(), $this->request['collection']);
+			}
+			$record = Billrun_Utils_Mongo::recursiveConvertRecordMongodloidDatetimeFields($record, $this->getDateFields());
+			if (!empty($encryptedFields)) {
+				$record = Billrun_Utils_Mongo::recursiveDecryptRecordFields($record, $encryptedFields);
+			}
+		}
+		return $records;
 	}
 
 }

@@ -23,7 +23,9 @@ class Billrun_PaymentGateway_CreditGuard extends Billrun_PaymentGateway {
 
 	protected function __construct($instanceName =  null) {
 		parent::__construct($instanceName);
-		$this->EndpointUrl = $this->getGatewayCredentials()['endpoint_url'];
+		if (isset($this->getGatewayCredentials()['endpoint_url'])) {
+			$this->EndpointUrl = $this->getGatewayCredentials()['endpoint_url'];
+		}
 	}
 
 	public function updateSessionTransactionId($result) {
@@ -126,6 +128,8 @@ class Billrun_PaymentGateway_CreditGuard extends Billrun_PaymentGateway {
 			$this->saveDetails['card_brand'] = (string) $xmlObj->response->inquireTransactions->row->cgGatewayResponseXML->ashrait->response->doDeal->cardBrand->attributes()->code;
 			$this->saveDetails['card_acquirer'] = (string) $xmlObj->response->inquireTransactions->row->cgGatewayResponseXML->ashrait->response->doDeal->cardAcquirer->attributes()->code;
 			$this->saveDetails['terminal_number'] = (string) $xmlObj->response->inquireTransactions->row->cgGatewayResponseXML->ashrait->response->doDeal->terminalNumber;
+			//BRCD-4417:We currently don't use this field, that is why it's in comment.
+			//$this->saveDetails['credit_type'] = (string) $xmlObj->response->inquireTransactions->row->cgGatewayResponseXML->ashrait->response->doDeal->creditType->attributes()->code;
 			$cardNum = (string) $xmlObj->response->inquireTransactions->row->cgGatewayResponseXML->ashrait->response->doDeal->cardNo;
 			$retParams['action'] = (string) $xmlObj->response->inquireTransactions->row->cgGatewayResponseXML->ashrait->response->doDeal->customerData->userData2;
 			$retParams['transferred_amount'] = $this->convertReceivedAmount(floatval($xmlObj->response->inquireTransactions->row->cgGatewayResponseXML->ashrait->response->doDeal->total));
@@ -198,7 +202,9 @@ class Billrun_PaymentGateway_CreditGuard extends Billrun_PaymentGateway {
 				'credit_company' => (string) $this->saveDetails['credit_company'],
 				'card_type' => (string) $this->saveDetails['card_type'],
 				'keepCCDetails' => $this->saveDetails['keepCCDetails'],
-				'terminal_number' => $this->saveDetails['terminal_number'],
+				'terminal_number' => $this->saveDetails['terminal_number']
+				////BRCD-4417:We currently don't use this field, that is why it's in comment.
+				//'credit_type' => (string) $this->saveDetails['credit_type']
 			)
 		);
 	}
@@ -223,7 +229,7 @@ class Billrun_PaymentGateway_CreditGuard extends Billrun_PaymentGateway {
 		$authArray = $this->buildInquireQuery($params);
 		$authString = http_build_query($authArray);
 		if (function_exists("curl_init")) {
-			Billrun_Factory::log("Sending to Credit Guard (authenticateCredentials): " . $params['endpoint_url'] . ' ' . $authString, Zend_Log::DEBUG);
+			Billrun_Factory::log("Sending to Credit Guard (authenticateCredentials): " . $params['endpoint_url'] . ' ' . $this->logSafe($authString, [$params['password']]), Zend_Log::DEBUG);
 			$result = Billrun_Util::sendRequest($params['endpoint_url'], $authString, Zend_Http_Client::POST, array('Accept-encoding' => 'deflate'), null, 0);
 		}
 		if (strpos(strtoupper($result), 'HEB')) {
@@ -391,15 +397,17 @@ class Billrun_PaymentGateway_CreditGuard extends Billrun_PaymentGateway {
 		$codeResult = '';
 		$paymentString = http_build_query($paymentArray);
 		if (function_exists("curl_init")) {
-			Billrun_Factory::log("Creditguard payment request: " . print_R($paymentArray, 1), Zend_Log::DEBUG);
+			preg_match('/<cardId>([^<]*)<\/cardId>/', $paymentArray['int_in'] ?? '', $cardId);
+			Billrun_Factory::log("Creditguard payment request: " . $this->logSafe($paymentArray, [$cardId[1] ?? null]), Zend_Log::DEBUG);
 			$result = Billrun_Util::sendRequest($this->EndpointUrl, $paymentString, Zend_Http_Client::POST, array('Accept-encoding' => 'deflate'), null, 0);
-			Billrun_Factory::log("Creditguard payment response: " . print_R($result, 1), Zend_Log::DEBUG);
+			Billrun_Factory::log("Creditguard payment response: " . $this->logSafe($result, [$cardId[1] ?? null]), Zend_Log::DEBUG);
 		}
 		if (strpos(strtoupper($result), 'HEB')) {
 			$result = iconv("utf-8", "iso-8859-8", $result);
 		}
 		$xmlObj = simplexml_load_string($result);
-		if ($xmlObj !== false) {
+		if ($xmlObj !== false && !empty($xmlObj->response)) {
+
 			$codeResult = (string) $xmlObj->response->result;
 			$this->transactionId = (string) $xmlObj->response->tranId;
 			$slaveNumber = (string) $xmlObj->response->doDeal->slaveTerminalNumber;
@@ -408,11 +416,16 @@ class Billrun_PaymentGateway_CreditGuard extends Billrun_PaymentGateway {
 			if (!empty($voucherNumber)) {
 				$additionalParams['payment_identifier'] = $voucherNumber;
 			}
-			$additionalParams['card_acquirer'] = $xmlObj->response->doDeal->cardAcquirer ? current($xmlObj->response->doDeal->cardAcquirer->attributes()->code) : '';
-			$additionalParams['card_brand'] = $xmlObj->response->doDeal->cardBrand ? current($xmlObj->response->doDeal->cardBrand->attributes()->code) : '';
-			$additionalParams['credit_company'] = $xmlObj->response->doDeal->creditCompany ? current($xmlObj->response->doDeal->creditCompany->attributes()->code) : '';
-			$additionalParams['card_type'] = $xmlObj->response->doDeal->cardType ? current($xmlObj->response->doDeal->cardType->attributes()->code) : '';
+			$additionalParams['card_acquirer'] = $xmlObj->response->doDeal->cardAcquirer ? (string) $xmlObj->response->doDeal->cardAcquirer->attributes()->code : '';
+			$additionalParams['card_brand'] = $xmlObj->response->doDeal->cardBrand ? (string) $xmlObj->response->doDeal->cardBrand->attributes()->code : '';
+			$additionalParams['credit_company'] = $xmlObj->response->doDeal->creditCompany ? (string) $xmlObj->response->doDeal->creditCompany->attributes()->code : '';
+			$additionalParams['card_type'] = $xmlObj->response->doDeal->cardType ? (string) $xmlObj->response->doDeal->cardType->attributes()->code : '';
 			$additionalParams['uid'] = $xmlObj->response->doDeal->ashraitEmvData->uid ? (string) $xmlObj->response->doDeal->ashraitEmvData->uid : '';
+			$additionalParams['payment_method']['expiration_date'] = $xmlObj->response->doDeal->cardExpiration ? (string) $xmlObj->response->doDeal->cardExpiration : '';
+			$additionalParams['payment_method']['last_four_digits'] = $xmlObj->response->doDeal->cardNo ? substr((string) $xmlObj->response->doDeal->cardNo, -4) : '';
+			$additionalParams['code'] = $codeResult;
+			$additionalParams['auth_number'] = $xmlObj->response->doDeal->authNumber ? (string) $xmlObj->response->doDeal->authNumber : '';
+			
 		}	
 		return array('status' => $codeResult, 'additional_params' => $additionalParams);
 	}
@@ -769,19 +782,19 @@ class Billrun_PaymentGateway_CreditGuard extends Billrun_PaymentGateway {
 	public function sendJ5Request($aid, $gatewayDetails, $transactionType = 'RecurringDebit', $terminal = 'redirect_terminal'){
 		$credentials = $this->getGatewayCredentials();
 		$xmlParams['version'] = $credentials['version'] ?? '2000';
-		$postArray = $this->getJ5Xml($credentials, $xmlParams, $gatewayDetails, $transactionType, $terminal);
+		$postArray = $this->getJ5Xml($aid, $credentials, $xmlParams, $gatewayDetails, $transactionType, $terminal);
 		$postString = http_build_query($postArray);
 		if (function_exists("curl_init")) {
 			Billrun_Factory::log("Requesting token from " . $this->billrunName . " for account " . $aid, Zend_Log::INFO);
-			Billrun_Factory::log("Payment gateway token request: " . print_R($postArray, 1), Zend_Log::DEBUG);
+			Billrun_Factory::log("Payment gateway token request: " . $this->logSafe($postArray, [$gatewayDetails['card_token']]), Zend_Log::DEBUG);
 			$response = Billrun_Util::sendRequest($this->EndpointUrl, $postString, Zend_Http_Client::POST, array('Accept-encoding' => 'deflate'), null, 0);
-			Billrun_Factory::log("Payment gateway token response: " . print_R($response, 1), Zend_Log::DEBUG);
+			Billrun_Factory::log("Payment gateway token response: " . $this->logSafe($response, [$gatewayDetails['card_token']]), Zend_Log::DEBUG);
 		}
 		return $response;
 	}
 
 
-	protected function getJ5Xml($credentials, $xmlParams, $gatewayDetails, $transactionType, $terminal = 'redirect_terminal') {
+	protected function getJ5Xml($aid, $credentials, $xmlParams, $gatewayDetails, $transactionType, $terminal = 'redirect_terminal') {
 		if ($transactionType == 'RecurringMigration') {
 			$auth_number = '<authNumber>' . $gatewayDetails['auth_number'] . '</authNumber>';
 		} else {
@@ -814,6 +827,9 @@ class Billrun_PaymentGateway_CreditGuard extends Billrun_PaymentGateway {
 										  <cgUid></cgUid>
 										  <cardId>' . $gatewayDetails['card_token'] . '</cardId>
 										  ' . $auth_number . '
+										  <customerData>
+										 		 <userData1>' . $aid . '</userData1>
+										  </customerData>
 										  <ashraitEmvData>
 										 		 <recurringTotalNo>999</recurringTotalNo>
 										 		 <recurringTotalSum></recurringTotalSum>
@@ -902,9 +918,9 @@ class Billrun_PaymentGateway_CreditGuard extends Billrun_PaymentGateway {
 			'password' => $params['password'],
 			'int_in' => $xml
 		);
-		Billrun_Factory::log('CreditGuard send refund request: ' . print_R($req, 1));
+		Billrun_Factory::log('CreditGuard send refund request: ' . $this->logSafe($req, [$transaction['gateway_details']['card_token'] ?? null]));
 		$res = Billrun_Util::sendRequest($this->EndpointUrl, http_build_query($req), Zend_Http_Client::POST, array('Accept-encoding' => 'deflate'), null, 0);
-		Billrun_Factory::log('CreditGuard send refund response: ' . print_R($res, 1));
+		Billrun_Factory::log('CreditGuard send refund response: ' . $this->logSafe($res, [$transaction['gateway_details']['card_token'] ?? null]));
 
 		$xml = simplexml_load_string($this->convertXml($res));
 
@@ -962,9 +978,9 @@ class Billrun_PaymentGateway_CreditGuard extends Billrun_PaymentGateway {
 			'password' => $params['password'],
 			'int_in' => $xml
 		);
-		Billrun_Factory::log('CreditGuard send cancel request: ' . print_R($req, 1));
+		Billrun_Factory::log('CreditGuard send cancel request: ' . $this->logSafe($req, [$transaction['gateway_details']['card_token'] ?? null]));
 		$res = Billrun_Util::sendRequest($this->EndpointUrl, http_build_query($req), Zend_Http_Client::POST, array('Accept-encoding' => 'deflate'), null, 0);
-		Billrun_Factory::log('CreditGuard send cancel response: ' . print_R($res, 1));
+		Billrun_Factory::log('CreditGuard send cancel response: ' . $this->logSafe($res, [$transaction['gateway_details']['card_token'] ?? null]));
 
 		$xml = simplexml_load_string($this->convertXml($res));
 
@@ -1053,4 +1069,10 @@ class Billrun_PaymentGateway_CreditGuard extends Billrun_PaymentGateway {
 			"terminalNumber" => $this->terminalNumber
 		);
 	}
+	
+	public function getTransactionDetails($details) {
+		unset($details['params']['terminal_number']);
+		return parent::getTransactionDetails($details);
+	}
+
 }

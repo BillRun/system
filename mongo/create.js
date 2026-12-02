@@ -1,4 +1,7 @@
-//Lines collection
+// create base db for BillRun
+// this script is deprecated since version 5.25.0, please use application/controllers/Action/Dbinit.php
+
+////Lines collection
 // Add indecies to insure that theres no duplicate lines.
 db.createCollection('lines');
 db.lines.createIndex({'stamp': 1 }, { unique: true });
@@ -6,6 +9,7 @@ db.lines.createIndex({'urt': 1 }, { unique: false , sparse: false, background: t
 db.lines.createIndex({'type': 1 }, { unique: false , sparse: true, background: true });
 db.lines.createIndex({'sid': 1, 'urt' : 1}, { unique: false , sparse: true, background: true }); // index necessary for admin panel(?)
 db.lines.createIndex({'aid': 1, 'billrun': 1, 'urt' : 1}, { unique: false , sparse: false, background: true }); // rebalance index (might be useful by other processes)
+db.lines.createIndex({'aid': 1, 'billrun': 1, 'type': 1, 'sid': 1}, { unique: false, sparse: false, background: true, partialFilterExpression: {'is_upfront': true}}); // BRCD-5421 - the upfront reconciliation previous cycle lines
 db.lines.createIndex({'billrun': 1, 'usaget' : 1, 'type' : 1}, { unique: false , sparse: true, background: true });
 db.lines.createIndex({'sid': 1 ,'session_id':1,'request_num':-1}, { unique: false, background: true });
 db.lines.createIndex({'session_id':1,'request_num':-1}, { unique: false, background: true });
@@ -53,12 +57,12 @@ db.rates.createIndex({'to': 1 }, { unique: false , sparse: true, background: tru
 //Queue Collection
 db.createCollection('queue');
 db.queue.createIndex({'stamp': 1 }, { unique: true });
-db.queue.createIndex({'calc_name': 1 }, { unique: false , sparse: true, background: true});
-db.queue.createIndex({'calc_time': 1 }, { unique: false , sparse: true, background: true});
-db.queue.createIndex({'type': 1 }, { unique: false , sparse: true, background: true});
+db.queue.createIndex({'calc_time': 1, 'urt': 1 }, { unique: false , background: true});//BRCD-3562 chain mode: branch-free index for the cross-stage pull and its marking update
+db.queue.createIndex({'type': 1, 'calc_time': 1, 'urt': 1 }, { unique: false , background: true});//BRCD-3562 chain mode: the same pull and marking update when narrowed by --file_types
 db.queue.createIndex({'aid': 1 }, { unique: false , sparse: true, background: true});
-db.queue.createIndex({"hash": 1, "calc_time": 1, "type": 1}, {"background": true})
-db.queue.createIndex({'urt': 1 , 'type': 1}, { unique: false , sparse: true, background: true });
+db.queue.createIndex({"hash": 1, 'calc_time':1, 'urt':1}, { unique: false , "background": true})
+db.queue.createIndex({'calc_name':1, 'type': 1, 'calc_time':1, 'urt': 1  }, { unique: false , background: true });
+db.queue.createIndex({'calc_name':1, 'calc_time':1, 'urt': 1  }, { unique: false , background: true });
 
 // rebalance_queue collection
 db.createCollection('rebalance_queue');
@@ -76,6 +80,8 @@ db.billrun.createIndex({'invoice_id': 1 }, { unique: false , sparse: true, backg
 db.billrun.createIndex({'invoice_date': 1 }, { unique: false , sparse: true, background: true });
 db.billrun.createIndex( { aid: 1,billrun_key: 1 },{ unique: true , background: true });
 db.billrun.createIndex( { billrun_key: -1, 'attributes.invoicing_day': -1 },{unique: false, background: true });
+db.billrun_subs.createIndex({ "aid": 1, "key": 1 });
+db.billrun_grouping.createIndex({ "aid": 1, "billrun_key": 1 });
 
 //Counters collection
 db.createCollection('counters');
@@ -86,11 +92,15 @@ db.counters.createIndex({coll: 1, key: 1}, { sparse: false, background: true});
 // Add indecies to insure that theres no duplicate lines.
 db.createCollection('billing_cycle');
 db.billing_cycle.createIndex({'billrun_key': 1, 'page_number': 1, 'page_size': 1}, { unique: true , background: true });
+db.billing_cycle.createIndex({'billrun_key':1, 'page_size':1,'end_time':1},{ unique: false , sparse: false, background: true });
+db.billing_cycle.createIndex({'billrun_key':1, 'page_size':1,'count':1,'invoicing_day':1},{ unique: false , sparse: false, background: true });
+
 
 db.createCollection('balances');
 db.balances.createIndex( { aid: 1, sid: 1, from: 1, to: 1, priority: 1 },{ unique: true, background: true });
+db.balances.createIndex( { aid: "hashed", sid: 1}, { background: true }); // this index for sharding
 db.balances.createIndex( { sid: 1, from: 1, to: 1, priority: 1 },{ background: true});
-db.balances.createIndex( { to: 1 },{ background: true});
+db.balances.createIndex( { to: 1 , from: 1},{ background: true});
 
 //Prepaid includes Collection
 db.createCollection('prepaidincludes');
@@ -119,11 +129,14 @@ db.cards.createIndex({ 'from':1 }, { unique: false, background: true });
 db.cards.createIndex({ 'to':1 }, { unique: false, background: true });
 
 //Subscribers
+db.createCollection('subscribers');
 db.subscribers.createIndex({'aid': 1 }, { unique: false, sparse: false, background: true });
+db.subscribers.createIndex({'aid':1,'type':1,'from': 1 , 'to': 1}, { unique: false, sparse: false, background: true });
 db.subscribers.createIndex({'invoicing_day': 1 }, { unique: false, sparse: false, background: true });
 db.subscribers.createIndex({'sid': 1 }, { unique: false, sparse: true, background: true });
 db.subscribers.createIndex({'from': 1 , 'to': 1}, { unique: false, sparse: true, background: true });
 db.subscribers.createIndex({'to': 1 }, { unique: false, sparse: true, background: true });
+db.subscribers.createIndex({'aid': "hashed", "sid":1 }, { unique: false, sparse: false, background: true }); // this index for the sharding
 
 // Subscribers Auto Renew
 db.subscribers_auto_renew_services.createIndex({'sid': 1 , 'from' : 1, 'to' : 1}, { unique: false, sparse: true, background: true });
@@ -139,8 +152,14 @@ db.services.createIndex({'name':1, 'from': 1, 'to': 1}, { unique: true, backgrou
 db.services.createIndex({name : 1}, {unique: false});
 db.services.createIndex({ 'description': 1}, { unique: false, background: true });
 
+//Config Collection
 db.createCollection('config', {capped: true, size:104857600});
+db.config.createIndex({ 'urt': -1 }, { unique: false, background: true });
+
 db.createCollection('events');
+db.createCollection('event_settings');
+db.event_settings.createIndex({ 'key': 1 }, { unique: true, background: true });
+db.event_settings.createIndex({ 'type': 1, 'from': 1, 'to': 1 }, { background: true });
 db.createCollection('carriers');
 
 //Collections Steps
@@ -155,6 +174,8 @@ db.bills.createIndex({'invoice_id': 1 }, { unique: false, background: true});
 db.bills.createIndex({'billrun_key': 1 }, { unique: false, background: true});
 db.bills.createIndex({'invoice_date': 1 }, { unique: false, background: true});
 db.bills.createIndex({'urt': 1 }, { unique: false, background: true});
+db.bills.createIndex({'left': 1 }, { unique: false, sparse: true, background: true });
+db.bills.createIndex({'left_to_pay': 1 }, { unique: false, sparse: true, background: true });
 
 //Discounts Collection
 db.createCollection('discounts');
@@ -170,6 +191,7 @@ db.createCollection('reports');
 
 // Events collection
 db.events.createIndex({'creation_time': 1 }, { unique: false , sparse: true, background: true });
+db.events.ensureIndex({'notify_time': 1 , 'start_notify_time': 1}, { unique: false , sparse: false, background: true });
 
 // Auto Renew Collection
 db.createCollection('autorenew');
@@ -179,6 +201,9 @@ db.autorenew.createIndex({ 'sid': 1, 'aid': 1}, { unique: false, sparse: true, b
 //operations
 db.operations.createIndex({action:1,filtration:1,start_time:1,end_time:1},{ background: true });
 db.operations.createIndex({action:1,end_time:1},{ background: true });
+db.operations.createIndex({ 'action': 1, 'filtration': 1, 'lock_end_time': 1, 'lock_expiry_time': 1 }, { background: true });
+db.operations.createIndex({ 'lock_start_time': 1 }, { expireAfterSeconds: 5256000 });
+db.operations.createIndex({ 'start_time': 1 }, { expireAfterSeconds: 5256000 });
 
 // Taxes Collection
 db.createCollection('taxes');
@@ -217,3 +242,16 @@ db.oauth_scopes.createIndex({'oauth_scopes': 1 });
 db.createCollection('webhooks');
 db.webhooks.createIndex({'webhook_id': 1}, { unique: true , background: true});
 db.webhooks.createIndex({'module' : 1, 'action' : 1 }, { unique: false , background: true});
+
+db.createCollection('jobs_messages');
+db.createCollection('jobs_queues');
+db.jobs_messages.createIndex({'created': 1}, { 'unique': false, 'background': true, 'expireAfterSeconds': 16070400 });
+db.jobs_messages.createIndex({'start_time': 1}, { 'unique': false, 'background': true });
+db.jobs_messages.createIndex({'timeout': 1}, { 'unique': false, 'background': true });
+db.jobs_messages.createIndex({'complete_time': 1}, { 'unique': false, 'background': true });
+db.jobs_messages.createIndex({'schedule': 1}, { 'unique': false, 'background': true });
+db.jobs_messages.createIndex({'handle': 1}, { 'unique': false, 'background': true });
+db.jobs_messages.createIndex({'md5': 1}, { 'unique': true, 'background': true });
+db.jobs_messages.createIndex({'queue_name': 1, 'done': 1, 'schedule': 1, 'timeout': 1 }, { 'unique': false, 'background': true });
+db.jobs_messages.createIndex({'body.parent': 1, }, { 'unique': false, 'background': true });
+db.jobs_messages.createIndex({'body.type': 1, 'created': -1}, { 'unique': false, 'background': true });

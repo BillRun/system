@@ -127,15 +127,19 @@ class Billrun_Calculator_Row_Customerpricing extends Billrun_Calculator_Row {
 		if ($this->row['sid'] == 0 && $this->row['type'] == 'credit') { // TODO: this is a hack for credit on account level, needs to be fixed in customer calculator
 			$this->plan = null;
 		} else {
+			$isRealtime = isset($this->row['realtime']) ? $this->row['realtime'] : false;
 			$planSettings = array(
 				'name' => $this->row['plan'],
 				'time' => $this->row['urt']->sec,
+				'disable_cache_plan' => $isRealtime
 			);
+			Billrun_Factory::log()->log("CustomerPricing - loading plan '{$this->row['plan']}'", Zend_Log::DEBUG);
 			$this->plan = Billrun_Factory::plan($planSettings);
+			Billrun_Factory::log()->log("CustomerPricing - finished loading plan '{$this->row['plan']}'", Zend_Log::DEBUG);
 		}
 		$this->services = [];
 		$this->servicesUsed = array();
-		$this->setCallOffset(isset($this->row['call_offset']) ? $this->row['call_offset'] : 0);
+		$this->setCallOffset($this->row['usagev_offset'] ?? $this->row['call_offset'] ?? 0);
 		// max recursive retryes for value=oldValue tactic
 		$this->concurrentMaxRetries = (int) Billrun_Factory::config()->getConfigValue('updateValueEqualOldValueMaxRetries', 8);
 		$this->pricingField = $this->calculator->getPricingField(); // todo remove this coupling
@@ -160,7 +164,11 @@ class Billrun_Calculator_Row_Customerpricing extends Billrun_Calculator_Row {
 		$volume = $this->usagev;
 		$typesWithoutBalance = Billrun_Factory::config()->getConfigValue('customerPricing.calculator.typesWithoutBalance', array('credit', 'flat', 'service'));
 		if (in_array($this->row['type'], $typesWithoutBalance)) {
-			$charges = Billrun_Rates_Util::getTotalCharge($this->rate, $this->usaget, $volume, $this->row['plan'], $this->getServices(), $this->getCallOffset(), $this->row['urt']->sec);
+			if ($this->isPrepricedCredit()) {
+				$charges = $this->getPrepricedCreditCharges();
+			} else {
+				$charges = Billrun_Rates_Util::getTotalCharge($this->rate, $this->usaget, $volume, $this->row['plan'], $this->getServices(), $this->getCallOffset(), $this->row['urt']->sec);
+			}
 			$pricingData = array($this->pricingField => $charges);
 		} else {
 			$pricingData = $this->updateSubscriberBalance($this->usaget, $this->rate);
@@ -200,10 +208,10 @@ class Billrun_Calculator_Row_Customerpricing extends Billrun_Calculator_Row {
 			($balanceNoAvailableResponse = $this->handleNoBalance($this->row, $this->rate, $this->plan)) !== TRUE) {
 			return $balanceNoAvailableResponse;
 		}
-
-		Billrun_Factory::dispatcher()->trigger('beforeUpdateSubscriberBalance', array($this->balance, &$this->row, $this->rate, $this));
+		$allowMultiRetries =  true;
+		Billrun_Factory::dispatcher()->trigger('beforeUpdateSubscriberBalance', array($this->balance, &$this->row, $this->rate, $this, &$allowMultiRetries));
 		$pricingData = $this->updateBalance($this->rate, $this->plan, $this->usaget, $this->usagev);
-		if ($pricingData === false) {
+		if ($pricingData === false && $allowMultiRetries) {
 			// failed because of different totals (could be that another server with another line raised the totals). 
 			// Need to calculate pricingData from the beginning
 			if (++$this->countConcurrentRetries >= $this->concurrentMaxRetries) {
@@ -212,6 +220,9 @@ class Billrun_Calculator_Row_Customerpricing extends Billrun_Calculator_Row {
 			}
 			usleep($this->countConcurrentRetries);
 			return $this->updateSubscriberBalance();
+		}
+		if ($pricingData === false) {
+			return false;
 		}
 		Billrun_Factory::dispatcher()->trigger('afterUpdateSubscriberBalance', array(array_merge($this->row->getRawData(), $pricingData), $this->balance, &$pricingData, $this));
 		return $pricingData;
@@ -320,13 +331,32 @@ class Billrun_Calculator_Row_Customerpricing extends Billrun_Calculator_Row {
 	 */
 	public function updateBalance($rate, $plan, $usage_type, $volume) {
 		$pricingData = $this->getLinePricingData($volume, $usage_type, $rate, $plan);
+
+		$aprice = $pricingData[$this->pricingField] ?? null;
+		if (is_numeric($aprice)) {
+			$taxCalc = $this->calculator->getTaxCalculator();
+			if ($taxCalc && method_exists($taxCalc, 'getRowTaxData')) {
+				$lineForTax = array_merge($this->row->getRawData(), $pricingData);
+				$taxData = $taxCalc->getRowTaxData($lineForTax);
+				if ($taxData !== false) {
+					$pricingData['final_charge'] = $aprice + ($taxData['total_amount'] ?? 0);
+				}
+			}
+		}
+
 		if (isset($this->row['billrun_pretend']) && $this->row['billrun_pretend']) {
 			Billrun_Factory::dispatcher()->trigger('afterUpdateSubscriberBalance', array(array_merge($this->row->getRawData(), $pricingData), $this, &$pricingData, $this));
 			return $pricingData;
 		}
 		$balance_id = (string) $this->balance->getId();
-		if (!isset($pricingData['arategroups'][$balance_id]) && 
-			((isset($pricingData['over_group']) && $pricingData['over_group']) || (isset($pricingData['out_group']) && $pricingData['out_group']))) {
+		if (!isset($pricingData['arategroups'][$balance_id]) && (
+				(isset($pricingData['over_group']) && $pricingData['over_group']) || 
+				(isset($pricingData['out_group']) && $pricingData['out_group']) ||
+				(isset($pricingData['counter_group']) && $pricingData['counter_group'])
+			)) {
+			if (empty($this->balance)) {
+				$balance = $this->getBalance();
+			}
 			if (($crashedPricingData = $this->getTx($this->row['stamp'], $this->balance)) !== FALSE) {
 				return $crashedPricingData;
 			}
@@ -335,7 +365,7 @@ class Billrun_Calculator_Row_Customerpricing extends Billrun_Calculator_Row {
 			Billrun_Factory::log("Updating balance " . $balance_id . " of subscriber " . $this->row['sid'], Zend_Log::DEBUG);
 			$notInGroupVolume = $balancePricingData['out_group'] ?? ($balancePricingData['over_group'] ?? 0);
 			list($query, $update) = $this->balance->buildBalanceUpdateQuery($balancePricingData, $this->row, $notInGroupVolume);
-			Billrun_Factory::dispatcher()->trigger('beforeCommitSubscriberBalance', array(&$this->row, &$pricingData, &$query, &$update, $rate, $this));
+			Billrun_Factory::dispatcher()->trigger('beforeCommitSubscriberBalance', array(&$this->row, &$pricingData, &$query, &$update, $rate, $this, $this->balance));
 			$ret = $this->balance->update($query, $update);
 			if ($ret === FALSE) {
 				Billrun_Factory::log('Update subscriber balance failed on updated existing document.' . PHP_EOL . 'Query: ' . print_R($query, 1) . PHP_EOL . 'Update: ' . print_R($update, 1), Zend_Log::NOTICE);
@@ -379,7 +409,7 @@ class Billrun_Calculator_Row_Customerpricing extends Billrun_Calculator_Row {
 				Billrun_Factory::log("Updating balance " . $balance_id . " of subscriber " . $this->row['sid'], Zend_Log::DEBUG);
 				list($query, $update) = $balance->buildBalanceUpdateQuery($balancePricingData, $this->row, $volume);
 
-				Billrun_Factory::dispatcher()->trigger('beforeCommitSubscriberBalance', array(&$this->row, &$balancePricingData, &$query, &$update, $rate, $this));
+				Billrun_Factory::dispatcher()->trigger('beforeCommitSubscriberBalance', array(&$this->row, &$balancePricingData, &$query, &$update, $rate, $this, $balance));
 				$ret = $balance->update($query, $update);
 				if ($ret === FALSE) {
 					Billrun_Factory::log('Update subscriber balance failed on updated existing document.' . PHP_EOL . 'Query: ' . print_R($query, 1) . PHP_EOL . 'Update: ' . print_R($update, 1), Zend_Log::NOTICE);
@@ -457,7 +487,7 @@ class Billrun_Calculator_Row_Customerpricing extends Billrun_Calculator_Row {
 				$balanceType = key($groupVolumeLeft); // usagev or cost
 				$value = current($groupVolumeLeft);
 				if ($balanceType == 'cost') {
-					$cost = Billrun_Rates_Util::getTotalCharge($rate, $usageType, $volume);
+					$cost = Billrun_Rates_Util::getTotalCharge($rate, $usageType, $volume, $plan->getName(), $this->getServices(), $this->getCallOffset());
 					$valueToCharge = $cost - $value;
 				} else {
 					$valueToCharge = $volume - $value;
@@ -519,14 +549,46 @@ class Billrun_Calculator_Row_Customerpricing extends Billrun_Calculator_Row {
 			}
 			$charges = (float) $prepriced;
 		} else if (empty($balanceType) || $balanceType != 'cost') {
-			$charges = Billrun_Rates_Util::getTotalCharge($rate, $usageType, $valueToCharge, $plan->getName(), $this->getServices(), 0, $this->row['urt']->sec); // TODO: handle call offset (set 0 for now)
+			$charges = Billrun_Rates_Util::getTotalCharge($rate, $usageType, $valueToCharge, $plan->getName(), $this->getServices(), $this->getCallOffset(), $this->row['urt']->sec);
 		} else {
 			$charges = $valueToCharge;
 		}
+
 		Billrun_Factory::dispatcher()->trigger('afterChargesCalculation', array(&$this->row, &$charges, &$ret, $this));
+
+		$this->handleCounterServices($charges, $volume, $rate, $usageType, $this->row, $ret);
 
 		$ret[$this->pricingField] = $charges;
 		return $ret;
+	}
+	
+	protected function handleCounterServices($charge, $volume, $rate, $usageType, &$row, &$ret) {
+		// counter services works only with out or over group/plan
+		if (empty($ret['over_group']) && empty($ret['over_plan']) && 
+			empty($ret['out_group']) && empty($ret['out_plan'])) {
+			return;
+		}
+		$services = $this->getServices();
+		foreach ($services as $key => $service) {
+			$groups = $service->getRateGroups($rate, $usageType, 'only');
+			if (empty($groups)) {
+				continue;
+			}
+			// add balance
+			foreach ($groups as $group) {
+				$relatedBalance = $this->getRelatedBalance($service, $group, $key, $rate, $usageType);
+				$balance = $relatedBalance['balance'];
+				$ret['arategroups'][(string) $balance->getId()][] = [
+					"name" => $group,
+					"usagev" => $ret['over_group'] ?? $ret['out_group'],
+					"balance_ref" => '',
+					"cost" => $charge,
+					"counter_only" => true,
+					"balance" => $balance,
+				];
+				$ret['counter_group'] = ($ret['counter_group'] ?? 0) + $charge;
+			}
+		}
 	}
 	
 	/**
@@ -539,7 +601,7 @@ class Billrun_Calculator_Row_Customerpricing extends Billrun_Calculator_Row {
 		}
 		return $this->services;
 	}
-
+	
 	/**
 	 * load subscribers services objects by their name
 	 * 
@@ -551,6 +613,7 @@ class Billrun_Calculator_Row_Customerpricing extends Billrun_Calculator_Row {
 	 * @todo remove backward compatibility of service as string (should be only array)
 	 */
 	protected function loadSubscriberServices($services, $time) {
+		Billrun_Factory::log()->log("CustomerPricing - loading all services for subscribers", Zend_Log::DEBUG);
 		$ret = array();
 		$servicesIds = [];
 		foreach ($services as $service) {
@@ -562,7 +625,12 @@ class Billrun_Calculator_Row_Customerpricing extends Billrun_Calculator_Row {
 				'disableCache' => true,
 				'plan_included' => isset($service['plan_included']) ? $service['plan_included'] : false,
 			);
-			
+
+			$isRealtime = isset($this->row['realtime']) ? $this->row['realtime'] : false;
+			if ($isRealtime) {
+				$serviceSettings['disable_service_cache'] = true;
+			}
+
 			if (isset($service['from']->sec)) {
 				$serviceSettings['service_start_date'] = $service['from']->sec;
 			}
@@ -595,7 +663,7 @@ class Billrun_Calculator_Row_Customerpricing extends Billrun_Calculator_Row {
 		ksort($ret);
 		ksort($servicesIds);
 		$this->servicesIds = array_values($servicesIds);
-
+		Billrun_Factory::log()->log("CustomerPricing - finished loading all services for subscribers", Zend_Log::DEBUG);
 		return array_values($ret); // array of service objects
 	}
 	
@@ -637,46 +705,17 @@ class Billrun_Calculator_Row_Customerpricing extends Billrun_Calculator_Row {
 			if ($valueRequired < 0) {
 				break;
 			}
-			
+			Billrun_Factory::dispatcher()->trigger('beforeUsageLeftInServiceGroups', array(&$service, $this->row));
+
 			$serviceName = $service->getName();
 			$serviceQuantity = 1;
-			$serviceGroups = $service->getRateGroups($rate, $usageType);
+			$serviceGroups = $service->getRateGroups($rate, $usageType, 'without');
 			$aid = $this->row->getRawData()['aid'];
 			foreach ($serviceGroups as $serviceGroup) {
-				$serviceSettings = array(
-					'service_name' => $serviceName,
-					'service_id' => $this->servicesIds[$key],
-					'balance_period' => ((!empty($balance_period = $service->get('balance_period'))) ? $balance_period : 'default'),
-					'service_start_date' => $service->get('service_start_date'),
-				);
-				$isGroupShared = $service->isGroupAccountShared($rate, $usageType, $serviceGroup);
-				$isGroupQuantityAffected = $service->isGroupQuantityAffected($serviceGroup);
-				// pre-check if need to switch to other balance with the new service
-				if ($isGroupShared && $this->balance['sid'] != 0) { // if need to switch to shared balance (from plan)
-					$instanceOptions = array_merge($this->row->getRawData(), array('granted_usagev' => $this->granted_volume, 'granted_cost' => $this->granted_cost), $serviceSettings);
-					$instanceOptions['balance_db_refresh'] = true;
-					$instanceOptions['sid'] = 0;
-					$instanceOptions['orig_sid'] = $this->row['sid'];
-					$balance = Billrun_Balance::getInstance($instanceOptions);
-				} else if ($this->balance['sid'] == 0) { // if need to switch to non-shared balance (from plan)
-					$instanceOptions = array_merge($this->row->getRawData(), array('granted_usagev' => $this->granted_volume, 'granted_cost' => $this->granted_cost), $serviceSettings);
-					$instanceOptions['balance_db_refresh'] = true;
-					$instanceOptions['sid'] = $this->row['sid'];
-					$balance = Billrun_Balance::getInstance($instanceOptions);
-				} else if ($serviceSettings['balance_period'] != 'default') { // cannot use plan balance as this is custom period balance (different from and/or to)
-					$instanceOptions = array_merge($this->row->getRawData(), array('granted_usagev' => $this->granted_volume, 'granted_cost' => $this->granted_cost), $serviceSettings);
-					$instanceOptions['balance_db_refresh'] = true;
-					$instanceOptions['sid'] = $this->row['sid'];
-					$balance = Billrun_Balance::getInstance($instanceOptions);
-				} else if (!$service->get('plan_included')) {
-					$instanceOptions = array_merge($this->row->getRawData(), array('granted_usagev' => $this->granted_volume, 'granted_cost' => $this->granted_cost), $serviceSettings);
-					$instanceOptions['balance_db_refresh'] = true;
-					$instanceOptions['sid'] = $this->row['sid'];
-					$instanceOptions['add_on'] = true;
-					$balance = Billrun_Balance::getInstance($instanceOptions);
-				} else { // use same balance as plan balance
-					$balance = $this->balance;
-				}
+				$relatedBalance = $this->getRelatedBalance($service, $serviceGroup, $key, $rate, $usageType);
+				$balance = $relatedBalance['balance'];
+				$isGroupShared = $relatedBalance['isGroupShared'];
+				$isGroupQuantityAffected = $relatedBalance['isGroupQuantityAffected'];
 				if (!$isGroupShared || ($isGroupShared && $service->isGroupAccountPool($serviceGroup))) {
 					$serviceQuantity = $this->getServiceQuantity($this->row['services_data'], $serviceName);
 				}
@@ -729,6 +768,48 @@ class Billrun_Calculator_Row_Customerpricing extends Billrun_Calculator_Row {
 			}
 		}
 		return array($keyRequired => $valueRequired); // volume/cost left to charge
+	}
+	
+	protected function getRelatedBalance($service, $serviceGroup, $serviceKey, $rate, $usageType) {
+		$serviceSettings = array(
+			'service_name' => $service->getName(),
+			'service_id' => $this->servicesIds[$serviceKey],
+			'balance_period' => ((!empty($balance_period = $service->get('balance_period'))) ? $balance_period : 'default'),
+			'service_start_date' => $service->get('service_start_date'),
+		);
+		$isGroupShared = $service->isGroupAccountShared($rate, $usageType, $serviceGroup);
+		$isGroupQuantityAffected = $service->isGroupQuantityAffected($serviceGroup);
+		// pre-check if need to switch to other balance with the new service
+		if ($isGroupShared && $this->balance['sid'] != 0) { // if need to switch to shared balance (from plan)
+			$instanceOptions = array_merge($this->row->getRawData(), array('granted_usagev' => $this->granted_volume, 'granted_cost' => $this->granted_cost), $serviceSettings);
+			$instanceOptions['balance_db_refresh'] = true;
+			$instanceOptions['sid'] = 0;
+			$instanceOptions['orig_sid'] = $this->row['sid'];
+			$balance = Billrun_Balance::getInstance($instanceOptions);
+		} else if ($this->balance['sid'] == 0) { // if need to switch to non-shared balance (from plan)
+			$instanceOptions = array_merge($this->row->getRawData(), array('granted_usagev' => $this->granted_volume, 'granted_cost' => $this->granted_cost), $serviceSettings);
+			$instanceOptions['balance_db_refresh'] = true;
+			$instanceOptions['sid'] = $this->row['sid'];
+			$balance = Billrun_Balance::getInstance($instanceOptions);
+		} else if ($serviceSettings['balance_period'] != 'default') { // cannot use plan balance as this is custom period balance (different from and/or to)
+			$instanceOptions = array_merge($this->row->getRawData(), array('granted_usagev' => $this->granted_volume, 'granted_cost' => $this->granted_cost), $serviceSettings);
+			$instanceOptions['balance_db_refresh'] = true;
+			$instanceOptions['sid'] = $this->row['sid'];
+			$balance = Billrun_Balance::getInstance($instanceOptions);
+		} else if (!$service->get('plan_included')) {
+			$instanceOptions = array_merge($this->row->getRawData(), array('granted_usagev' => $this->granted_volume, 'granted_cost' => $this->granted_cost), $serviceSettings);
+			$instanceOptions['balance_db_refresh'] = true;
+			$instanceOptions['sid'] = $this->row['sid'];
+			$instanceOptions['add_on'] = true;
+			$balance = Billrun_Balance::getInstance($instanceOptions);
+		} else { // use same balance as plan balance
+			$balance = $this->balance;
+		}
+		return [
+			'balance' => $balance,
+			'isGroupShared' => $isGroupShared,
+			'isGroupQuantityAffected' => $isGroupQuantityAffected,
+		];
 	}
 
 	/**
@@ -1073,10 +1154,10 @@ class Billrun_Calculator_Row_Customerpricing extends Billrun_Calculator_Row {
 	protected function getLineAprice() {
 		$userFields = $this->row['uf'];
 		$usageType = $this->row['usaget'];
-		$prepricedMapping = Billrun_Factory::config()->getFileTypeSettings($this->row['type'], true)['pricing'];
+		$prepricedMapping = Billrun_Factory::config()->getLineTypeConfigByName($this->row['type'], true, $this->row['linet'] ?? null)['pricing'];
 		$apriceField = isset($prepricedMapping[$usageType]['aprice_field']) ? $prepricedMapping[$usageType]['aprice_field'] : null;
-		$aprice = Billrun_util::getIn($userFields, $apriceField);
-                		Billrun_Factory::dispatcher()->trigger('beforeGetLineAprice', array($this->row, &$aprice));
+		$aprice = $apriceBeforeTrigger = Billrun_util::getIn($userFields, $apriceField, null);
+        Billrun_Factory::dispatcher()->trigger('beforeGetLineAprice', array($this->row, &$aprice));
 		if (!is_null($aprice) && is_numeric($aprice)) {
 			$apriceMult = isset($prepricedMapping[$usageType]['aprice_mult']) ? $prepricedMapping[$usageType]['aprice_mult'] : null;
 			if (!is_null($apriceMult) && is_numeric($apriceMult)) {
@@ -1087,8 +1168,9 @@ class Billrun_Calculator_Row_Customerpricing extends Billrun_Calculator_Row {
 			}
 			return $aprice;
 		}
-		
-		Billrun_Factory::log('Price field "' . $apriceField . '" is missing or invalid for line ' . $this->row['stamp'] . ', file ' . $this->row['file'], Zend_Log::ALERT);
+		if($aprice === $apriceBeforeTrigger){//If different probably change in trigger so no need this alert
+			Billrun_Factory::log('Price field "' . $apriceField . '" is missing or invalid for line ' . $this->row['stamp'] . ', file ' . $this->row['file'], Zend_Log::ALERT);
+		}
 		return false;
 	}
 	
@@ -1101,7 +1183,32 @@ class Billrun_Calculator_Row_Customerpricing extends Billrun_Calculator_Row {
 		return isset($this->row['prepriced']) ? $this->row['prepriced'] : false;
 	}
 
-	protected function getServiceQuantity($servicesData = array(), $serviceName) {
+	/**
+	 * A credit whose amount was fixed by its creator (credit API / one-time
+	 * invoice) carries the "prepriced" flag and its amount in the pricing field.
+	 * Such a line is not re-priced from its rate: pricing keeps the amount and
+	 * only enriches the line (rate pricing data, tax).
+	 *
+	 * @return boolean
+	 */
+	protected function isPrepricedCredit() {
+		return $this->row['type'] === 'credit' && $this->isPrepriced() && isset($this->row[$this->pricingField]);
+	}
+
+	/**
+	 * Get the charges of a pre-priced credit - the amount already on the line.
+	 *
+	 * @return float
+	 */
+	protected function getPrepricedCreditCharges() {
+		return (float) $this->row[$this->pricingField];
+	}
+
+	/**
+	 * @param array $servicesData - pass [] when not needed
+	 * @param string $serviceName
+	 */
+	protected function getServiceQuantity($servicesData, $serviceName) {
 		$quantity = 1;
 		foreach ($servicesData as $service) {
 			if ($service['name'] == $serviceName && !empty($service['quantity'])) {

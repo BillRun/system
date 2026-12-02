@@ -13,7 +13,7 @@
  */
 require_once( APPLICATION_PATH . '/library/Tests/discounttestData/discountData.php');
 require_once(APPLICATION_PATH . '/library/Tests/discounttestData/discountTestCases.php');
-require_once(APPLICATION_PATH . '/vendor/simpletest/simpletest/autorun.php');
+require_once(APPLICATION_PATH . '/vendor/simpletest/simpletest/src/autorun.php');
 define('UNIT_TESTING', 'true');
 
 class Tests_Discounttest extends UnitTestCase {
@@ -40,6 +40,18 @@ class Tests_Discounttest extends UnitTestCase {
 	public function TestPerform() {
 
 		$this->Tests = $this->skip_tests($this->Tests ,'test_num');
+		$request = new Yaf_Request_Http;
+		$test_cases_to_run = $request->get('tests');
+
+		if ($test_cases_to_run) {
+            $test_cases_to_run = explode(',', $test_cases_to_run);
+            foreach ($this->Tests as $case) {
+                if (in_array(strval($case['test_num']), $test_cases_to_run)){
+                    $this->cases[] = $case;
+                }
+             }
+			$this->Tests =  $this->cases;
+		}
 		foreach ($this->Tests as $key => $row) {
 			$this->message .= "Test number : {$row['test_num']}<br>";
 			$aid = $row['test']['subsAccount'][0]['aid'];
@@ -163,8 +175,8 @@ class Tests_Discounttest extends UnitTestCase {
 			$this->message .= $this->fail;
 		}
 		foreach ($expected as $discountName => $dates) {
-
-			if (count($eligibility[$discountName]['eligibility']) == count($dates['eligibility'])) {
+			$dates = (array)$dates;
+			if (count((array)$eligibility[$discountName]['eligibility']) == count((array)$dates['eligibility'])) {
 				$returnEligibal = $eligibility[$discountName]['eligibility'];
 				for ($i = 0; $i <= count($dates['eligibility']) - 1; $i++) {
 					if ($dates['eligibility'][$i]['from']->sec != $returnEligibal[$i]['from']) {
@@ -187,8 +199,8 @@ class Tests_Discounttest extends UnitTestCase {
 				$this->message .= "$discountName missing eligibility" . $this->fail;
 			}
 			if (isset($dates['subs'])) {
-				$subs = $eligibility[$discountName]['subs'];
-				$subsMissing = array_diff(array_keys($dates['subs']), array_keys($subs));
+				$subs =(array)$eligibility[$discountName]['subs'];
+				$subsMissing = array_diff(array_keys($dates['subs']), array_keys((array)$subs));
 				if (!empty($subsMissing)) {
 					$pass = false;
 					$this->message .= "the following eligible subscriber revision are missed: " . implode(', ', $subsMissing) . $this->fail . '<br/>';
@@ -359,15 +371,25 @@ class Tests_Discounttest extends UnitTestCase {
 				$values = $discount['params_override']['cycles'];
 				$discountsToPass[$discount['name']]['params']['cycles'] = $this->getParam('cycles', $values);
 			}
+			if (array_key_exists('simultaneous_limit', $discount)) {
+				$values = $discount['simultaneous_limit'];
+				$discountsToPass[$discount['name']]['simultaneous_limit'] = $values;
+			}
 			foreach ($discount['params_override']['condition'] as $params) {
 				$conditions = $this->conditions;
 				foreach ($params as $param) {
 					$type = $param['type'] ? $param['type'] : null;
-					$values = $param['values'] ? $param['values'] : null;
+					$values = isset($param['values']) ? $param['values'] : null;
 					$field = $param['field'] ? $param['field'] : null;
 					$op = isset($param['op']) ? $param['op'] : 'eq';
+					$type2 = $param['type2'] ?? null;
 					if ($type == 'service') {
-						$conditions['subscriber'][0]['service']['any'][]['fields'][] = $this->getParam($type, $values, $field, $op);
+						if($type2 == 'account'){
+							$conditions['account']['service']['any'][]['fields'][] = $this->getParam($type, $values, $field, $op);
+						}else{
+							$conditions['subscriber'][0]['service']['any'][]['fields'][] = $this->getParam($type, $values, $field, $op);
+
+						}
 						continue;
 					}
 					if ($type == 'subscriber') {

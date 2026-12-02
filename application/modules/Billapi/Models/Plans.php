@@ -13,10 +13,12 @@
  * @since    5.3
  */
 class Models_Plans extends Models_Entity {
+
+	protected $errorCode = 988888;
 	
 	protected function init($params) {
 		parent::init($params);
-		if ($this->update['connection_type'] == "postpaid") {
+		if (isset($this->update['connection_type']) && $this->update['connection_type'] == "postpaid") {
 			$this->validateRecurrence();
 		}
 	}

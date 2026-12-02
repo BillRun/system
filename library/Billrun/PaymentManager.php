@@ -224,13 +224,12 @@ class Billrun_PaymentManager {
 		Billrun_Factory::log("Method " . $method, Zend_Log::DEBUG);
 		$leftToSpare = $prePayment->getAmount();
 		Billrun_Factory::log("Pre payment amount left to spare " . $leftToSpare, Zend_Log::DEBUG);
-		$params['switch_links'] = Billrun_Bill::shouldSwitchBillsLinks();
-		Billrun_Factory::log("Switch links flag value is " . ($params['switch_links'] ? "true" : "false"), Zend_Log::DEBUG);
+		$params['switch_links'] = Billrun_Bill::shouldSwitchBillsLinks($prePayment->getAid());
 		if ($params['switch_links']) {
-			Billrun_Factory::log("Detaching pending payments for account " . $prePayment->getAid(), Zend_Log::DEBUG);
+			Billrun_Factory::log("System should switch links for aid " . $prePayment->getAid() . ". Detaching pending payments for account " . $prePayment->getAid(), Zend_Log::DEBUG);
 			Billrun_Bill_Payment::detachPendingPayments($prePayment->getAid());
 		} else {
-			Billrun_Factory::log("Pulling related bills of the pre payment", Zend_Log::DEBUG);
+			Billrun_Factory::log("System should not switch links for aid " . $prePayment->getAid() . ". Pulling related bills of the pre payment", Zend_Log::DEBUG);
 			$relatedBills = $prePayment->getRelatedBills();
 			Billrun_Factory::log("Found " . count($relatedBills) . " related bills", Zend_Log::DEBUG);
 			foreach ($relatedBills as $index => $billData) {
@@ -320,7 +319,7 @@ class Billrun_PaymentManager {
 	protected function getResponsesFromGateways($postPayments) {
 		$responses = [];
 		foreach ($postPayments as $postPayment) {
-			$responses[$postPayment->getTransactionId()] = $postPayment->getPgResponse();
+			$responses[$postPayment->getTransactionId() ?? ''] = $postPayment->getPgResponse();
 		}
 
 		return $responses;
@@ -352,7 +351,7 @@ class Billrun_PaymentManager {
 			$payment = $prePayment->getPayment();
 			$gatewayDetails = $payment->getPaymentGatewayDetails();
 			$gatewayName = $gatewayDetails['name'];
-			$gatewayInstanceName = $gatewayDetails['instance_name'];
+			$gatewayInstanceName = $gatewayDetails['instance_name'] ?? $gatewayDetails['name'];
 			$gateway = Billrun_PaymentGateway::getInstance($gatewayInstanceName);
 
 			if (is_null($gateway)) {
@@ -370,12 +369,14 @@ class Billrun_PaymentManager {
 					$addonData = array('aid' => $payment->getAid(), 'txid' => $payment->getId());
 					Billrun_Factory::log("Making online transaction for aid " . $payment->getAid() . " and payment id " . $payment->getId(), Zend_Log::DEBUG);
 					$paymentStatus = $gateway->makeOnlineTransaction($gatewayDetails, $addonData);
-					Billrun_Factory::log("Checking returned payment status, and processing gateway response", Zend_Log::DEBUG);
+					Billrun_Factory::log("Returned payment status " . print_R($paymentStatus, 1) . ". Checking returned payment status, and processing gateway response", Zend_Log::DEBUG);
 					$responseFromGateway = Billrun_PaymentGateway::checkPaymentStatus($paymentStatus['status'], $gateway, $paymentStatus['additional_params']);
+					Billrun_Factory::log("Processed pg response " . print_R($responseFromGateway, 1), Zend_Log::DEBUG);
 				} catch (Exception $e) {
+					$errorCode = $e->getCode();
 					$payment->setGatewayChargeFailure($e->getMessage());
-					$responseFromGateway = array('status' => $e->getCode(), 'stage' => "Rejected");
-					Billrun_Factory::log('Failed to pay bill: ' . $e->getMessage(), Zend_Log::ALERT);
+					$responseFromGateway = array('status' => $errorCode, 'stage' => "Rejected");
+					Billrun_Factory::log('Failed to pay bill: ' . $e->getMessage() . (isset($errorCode) ? ", http code: $errorCode" : ""), Zend_Log::ALERT);
 				}
 			} else {
 				Billrun_Factory::log("single_payment_gateway parameter is not set", Zend_Log::DEBUG);
@@ -386,8 +387,9 @@ class Billrun_PaymentManager {
 				if (empty($paymentStatus['status'])) {
 					return $this->handleError("Missing status from gateway for single payment");
 				}
-				Billrun_Factory::log("Checking returned payment status, and processing gateway response", Zend_Log::DEBUG);
+				Billrun_Factory::log("Returned payment status " . print_R($paymentStatus, 1) . ". Checking returned payment status, and processing gateway response", Zend_Log::DEBUG);
 				$responseFromGateway = Billrun_PaymentGateway::checkPaymentStatus($paymentStatus['status'], $gateway, $paymentStatus['additional_params']);
+				Billrun_Factory::log("Processed pg response " . print_R($responseFromGateway, 1), Zend_Log::DEBUG);
 			}
 			Billrun_Factory::log("Updating details from gateway, setting transaction id and pg response", Zend_Log::DEBUG);
 			$txId = $gateway->getTransactionId();
@@ -432,7 +434,7 @@ class Billrun_PaymentManager {
 			if (empty($payment)) {
 				return $this->handleError("Cannot get payment");
 			}
-			Billrun_Factory::log("Pullong payment data, pg transacion id, and pg response", Zend_Log::DEBUG);
+			Billrun_Factory::log("Pulling payment data, pg transacion id, and pg response", Zend_Log::DEBUG);
 			$paymantData = $payment->getRawData();
 			$transactionId = Billrun_Util::getIn($paymantData, 'payment_gateway.transactionId');
 			$pgResponse = $postPayment->getPgResponse();
@@ -450,7 +452,7 @@ class Billrun_PaymentManager {
 			switch ($customerDir) {
 				case Billrun_DataTypes_PrePayment::DIR_FROM_CUSTOMER:
 				case Billrun_DataTypes_PrePayment::DIR_TO_CUSTOMER:
-					Billrun_Factory::log()->log("Handling payment with txid " . $transactionId . ", customer direction " . $customerDir, Zend_Log::DEBUG);
+					Billrun_Factory::log()->log("Handling payment with transaction id " . $transactionId . ", customer direction " . $customerDir, Zend_Log::DEBUG);
 					$relatedBills = $postPayment->getRelatedBills();
 					Billrun_Factory::log("Found " . count($relatedBills) . " related bills", Zend_Log::DEBUG);
 					if (!empty($relatedBills)) {
@@ -537,12 +539,14 @@ class Billrun_PaymentManager {
 		if (empty($params['after_save'])) {
 			return array($prePayment->getPayment(), $prePayment->getData());
 		}
-		$switch_links = isset($params['switch_links']) ? $params['switch_links'] : Billrun_Bill::shouldSwitchBillsLinks();
 		$payment = $prePayment->getPayment();
 		$data = $prePayment->getData();
+		Billrun_Factory::log("Checking if bills links should be switched for account " . $data['aid'], Zend_Log::DEBUG);
+		$switch_links = isset($params['switch_links']) ? $params['switch_links'] : Billrun_Bill::shouldSwitchBillsLinks($data['aid']);
 		$updated_payment = isset($this->account_involved_payments[$prePayment->getPayment()->getId()]) ? $this->account_involved_payments[$prePayment->getPayment()->getId()] : null;
-		Billrun_Factory::log(("Switch links flag value is " . ($switch_links ? "true" : "false") . ",") . (is_null($updated_payment) ? (" and no updated payment value for payment " . $prePayment->getPayment()->getId()) : (" and updated payment was found for payment " . $prePayment->getPayment()->getId())), Zend_Log::DEBUG);
+		Billrun_Factory::log(("Switch links value is " . ($switch_links ? "true" : "false") . ",") . (is_null($updated_payment) ? (" and no updated payment value for payment " . $prePayment->getPayment()->getId()) : (" and updated payment was found for payment " . $prePayment->getPayment()->getId())), Zend_Log::DEBUG);
 		if ($switch_links && !is_null($updated_payment)) {
+			Billrun_Factory::log("Setting updated payment data for payment " . $prePayment->getPayment()->getId(), Zend_Log::DEBUG);
 			$data = array_merge($data, $updated_payment);
 			$payment->setBillData($updated_payment);
 		}

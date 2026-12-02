@@ -69,7 +69,7 @@ class ConfigModel {
 	protected function loadConfig() {
 		$ret = $this->collection->query()
 			->cursor()
-			->sort(array('_id' => -1))
+			->sort(array('urt' => -1, '_id' => -1))
 			->limit(1)
 			->current()
 			->getRawData();
@@ -90,12 +90,20 @@ class ConfigModel {
 	public function setConfig($data) {
 		$updatedData = array_merge($this->getConfig(), $data);
 		unset($updatedData['_id']);
+		$updatedData = $this->addUrt($updatedData);
 		foreach ($this->options as $option) {
 			if (!isset($data[$option])) {
 				$data[$option] = 0;
 			}
 		}
-		return $this->collection->insert($updatedData);
+		$result = $this->collection->insert($updatedData);
+		if (Billrun_Config::getInstance()->isConfigCacheEnabled()) {
+			$cache = Billrun_Factory::cache();
+			if ($cache) {
+				$cache->remove('db_config', 'config');
+			}
+		}
+		return $result;
 	}
 
 	public function getFromConfig($category, $data) {
@@ -221,9 +229,13 @@ class ConfigModel {
 	 * @param mixed $data
 	 * @return mixed
 	 */
-	public function updateConfig($category, $data) {
+	public function updateConfig($category, $data, $persist = true) {
 		$updatedData = $this->getConfig();
 		unset($updatedData['_id']);
+
+		if ($category === 'collection') {
+			$data = $this->removeEmptyCollectionHeaders($data);
+		}
 
 		if(empty($category)) {
 			if (!$this->updateRoot($updatedData, $data)) {
@@ -338,14 +350,7 @@ class ConfigModel {
 			throw new Exception("Custom header template is too long, maximum size is {$max}.");
 		} else if ($category === 'invoice_export' && !$this->validateStringLength($data['footer'], $this->invoice_custom_template_max_size)) {
 			$max = Billrun_Util::byteFormat($this->invoice_custom_template_max_size, "MB", 2, true);
-			throw new Exception("Custom footer template is too long, maximum size is ${$max}.");
-		} else if (strpos($category, 'events.') === 0 && !$this->validateEvents($category, $data)) {
-			throw new Exception("Error saving events");
-		} else if (strpos($category, 'event.') === 0) {
-			$eventType = explode('.', $category)[1];
-			if ($this->validateEvent($eventType, $data)) {
-				$updatedData['events'][$eventType][] = $data;
-			}
+			throw new Exception("Custom footer template is too long, maximum size is {$max}.");
 		} else if ($category === 'plugins') {
 			throw new Exception('Only one plugin can be saved');
 		} else if ($category === 'plugin') {
@@ -373,26 +378,50 @@ class ConfigModel {
 					$updatedData['plugins'][$plugin_index]['configuration']['values'] = $data['configuration']['values'];
 				}
 			}
+		} else if ($category === 'collection' && $this->validateCollection($data) !== TRUE) {
+			throw new Exception("Can not save collection configuration");
+		} else if ($category === 'smser') {
+			if (!is_array($data)) {
+				Billrun_Factory::log("Invalid data for smser.");
+				return 0;
+			}
+
+			Billrun_Utils_Mongo::setValueByMongoIndex(
+				$data,
+				$updatedData,
+				'smser'
+			);
 		} else {
 			if (!$this->_updateConfig($updatedData, $category, $data)) {
 				return 0;
 			}
 		}
-
-		$ret = $this->collection->insert($updatedData);
-		$saveResult = !empty($ret['ok']);
-		if ($saveResult) {
-			// Reload timezone.
-			Billrun_Config::getInstance()->refresh();
-			if ($category === 'shared_secret') {
-				// remove previous defined clientof the same secret (in case of multiple saves or name change)
-				Billrun_Factory::oauth2()->getStorage('access_token')->unsetClientDetails(null, $data['key']);
-				// save into oauth_clients
-				Billrun_Factory::oauth2()->getStorage('access_token')->setClientDetails($data['name'], $data['key'], Billrun_Util::getForkUrl(), 'client_credentials', 'global');
+		if($persist){
+			$updatedData = $this->addUrt($updatedData);
+			$ret = $this->collection->insert($updatedData);
+			$saveResult = !empty($ret['ok']);
+			if ($saveResult) {
+				if (Billrun_Config::getInstance()->isConfigCacheEnabled()) {
+					$cache = Billrun_Factory::cache();
+					if ($cache) {
+						$cache->remove('db_config', 'config');
+					}
+				}
+				// Reload timezone.
+				Billrun_Config::getInstance()->refresh();
+				if ($category === 'shared_secret') {
+					// remove previous defined clientof the same secret (in case of multiple saves or name change)
+					Billrun_Factory::oauth2()->getStorage('access_token')->unsetClientDetails(null, $data['key']);
+					// save into oauth_clients
+					Billrun_Factory::oauth2()->getStorage('access_token')->setClientDetails($data['name'], $data['key'], Billrun_Util::getForkUrl(), 'client_credentials', 'global');
+				}
 			}
+			return $saveResult;
+		}else{
+			$this->data = $updatedData;
+			return true;
 		}
 
-		return $saveResult;
 	}
 		
 	/**
@@ -451,10 +480,8 @@ class ConfigModel {
 					break;
 				}
 			}
-			
-			if (isset($field['unique']) && $field['unique']) {
-				$field['mandatory'] = true;
-			}
+
+			$this->validateEncryptedFieldTypeUnchanged($fieldName, $field, $prevField);
 
 			if ($this->isFieldNewlySet('mandatory', $field, $prevField)) {
 				$mandatoryFields[] = [
@@ -478,8 +505,30 @@ class ConfigModel {
 		if (!$this->validateUniqueFields($entityModel, $uniqueFields)) {
 			throw new Exception('cannot make field\s [' . implode(', ', array_column($uniqueFields, 'name')) .'] unique because for one of those fields there is more than one entity with the same value');
 		}
-		
+
 		return true;
+	}
+
+	/**
+	 * the 'encrypted' field type can only be chosen when a custom field is first
+	 * created, not changed to/from afterwards - existing data was already
+	 * written encrypted/plaintext under the old type, and there is no
+	 * migration that transparently re-encrypts or decrypts it in place
+	 *
+	 * @param string $fieldName
+	 * @param array $field
+	 * @param array|false $prevField false if the field did not exist before (new field)
+	 * @throws Exception on validation failure
+	 */
+	protected function validateEncryptedFieldTypeUnchanged($fieldName, $field, $prevField) {
+		if (!$prevField) {
+			return;
+		}
+		$prevType = Billrun_Util::getFieldVal($prevField['type'], 'string');
+		$newType = Billrun_Util::getFieldVal($field['type'], 'string');
+		if ($prevType !== $newType && ($prevType === 'encrypted' || $newType === 'encrypted')) {
+			throw new Exception("cannot change field {$fieldName} type from {$prevType} to {$newType}: the encrypted type can only be set when the field is created");
+		}
 	}
 	
 	/**
@@ -580,8 +629,8 @@ class ConfigModel {
 				$mandatoryQuery['$or'][] = array($field['name'] => array('$exists' => false));
 			}
 		}
-		
-		return $entityModel->getCollection()->query($mandatoryQuery)->count() === 0;
+
+		return $entityModel->getCollection()->query($mandatoryQuery)->cursor()->limit(1)->current()->isEmpty();
 	}
 	
 	/**
@@ -788,7 +837,7 @@ class ConfigModel {
 		$splitCategory = explode('.', $category);
 
 		$template = $this->loadTemplate();
-		Billrun_Factory::log("Template: " . print_r($template,1), Zend_Log::DEBUG);
+//		Billrun_Factory::log("Template: " . print_r($template,1), Zend_Log::DEBUG);
 		$found = true;
 		$ptrTemplate = &$template;
 		$newConfig = $currentConfig;
@@ -945,7 +994,7 @@ class ConfigModel {
  				}
  			}
  		}
- 
+		$updatedData = $this->addUrt($updatedData); 
 		$ret = $this->collection->insert($updatedData);
 		
 		if ($category === 'shared_secret') {
@@ -973,7 +1022,7 @@ class ConfigModel {
 				}
 			}
 		}
- 
+		$updatedData = $this->addUrt($updatedData);
 		$ret = $this->collection->insert($updatedData);
 		return !empty($ret['ok']);
 	}
@@ -1171,9 +1220,11 @@ class ConfigModel {
 							if (isset($fileSettings['unify'])) {
 								$updatedFileSettings['unify'] = $this->getUnifyConfig($updatedFileSettings, $fileSettings['unify']);
 							}
-							
 							if (isset($fileSettings['filters'])) {
 								$updatedFileSettings['filters'] = $fileSettings['filters'];
+							}
+							if (isset($fileSettings['drop_lines'])) {
+								$updatedFileSettings['drop_lines'] = $fileSettings['drop_lines'];
 							}
 						}
 					}
@@ -1190,54 +1241,6 @@ class ConfigModel {
 		return $this->checkForConflics($config, $fileType);
 	}
 	
-	/**
-	 * 
-	 * @todo Insert validations
-	 * @param string $category
-	 * @param type $data
-	 * @return boolean
-	 */
-	protected function validateEvents($category, $events) {
-		$eventType = explode('.', $category)[1];
-		foreach ($events as $event) {
-			$this->validateEvent($type, $event);
-		}
-		
-		return TRUE;
-	}
-	
-	protected function validateEvent($eventType, $event) {
-		switch ($eventType) {
-			case 'fraud':
-				return $this->validateFraudEvent($event);
-			case 'balance':
-				return $this->validateBalanceEvent($event);
-			case 'settings':
-			default:
-				return true;
-		}
-		return true;
-	}
-
-
-	protected function validateBalanceEvent($event) {
-		if (!isset($event['event_code'])) {
-			throw new Exception('Event code is missing');
-		}
-		return true;
-	}
-
-	protected function validateFraudEvent($event) {
-		if (!isset($event['event_code'])) {
-			throw new Exception('Event code is missing');
-		}
-		$recurrenceBaseUnits = $event['recurrence']['value'] * ($event['recurrence']['type'] == 'hourly' ? 60 : 1);
-		$dateRangeBaseUnits = $event['date_range']['value'] * ($event['date_range']['type'] == 'hourly' ? 60 : 1);
-		if ($dateRangeBaseUnits < $recurrenceBaseUnits) {
-			throw new Exception('Event recurrence must be less than or equal to date range');
-		}
-		return true;
-	}
 
 	protected function validateType($type) {
 		$allowedTypes = array('realtime');
@@ -1256,6 +1259,96 @@ class ConfigModel {
 
 	protected function validateStringLength($str, $size) {
 		return strlen($str) <= $size;
+	}
+	
+	/**
+	 * removes the custom headers rows with an empty key and an empty value, and the headers list of a process
+	 * that has no other rows, so they are not saved
+	 *
+	 * @param mixed $collections collection configuration
+	 *
+	 * @return mixed
+	 */
+	protected function removeEmptyCollectionHeaders($collections) {
+		if (empty($collections['processes']) || !is_array($collections['processes'])) {
+			return $collections;
+		}
+		foreach ($collections['processes'] as &$process) {
+			if (!isset($process['settings']['change_state_headers']) || !is_array($process['settings']['change_state_headers'])) {
+				continue;
+			}
+			$headers = array_values(array_filter($process['settings']['change_state_headers'], function($row) {
+				if (!is_array($row)) {
+					return true; // kept for the validation to reject
+				}
+				foreach (['key', 'value'] as $field) {
+					$value = $row[$field] ?? '';
+					if (!is_string($value) || trim($value) !== '') {
+						return true;
+					}
+				}
+				return false;
+			}));
+			if (empty($headers)) {
+				unset($process['settings']['change_state_headers']);
+			} else {
+				$process['settings']['change_state_headers'] = $headers;
+			}
+		}
+		unset($process);
+		return $collections;
+	}
+
+	protected function validateCollection($collections) {
+		$processes = Billrun_Util::getIn($collections, 'processes', []);
+		$processes_count = count($processes);
+		foreach ($processes as $process_idx => $process) {
+			$p_i = $process_idx + 1;
+			// Validate Settings 
+			if (empty($process['name'])) {
+				throw new Exception("Process #{$p_i} Settings: Key is missing");
+			}
+			if (empty($process['label'])) {
+				throw new Exception("Process #{$p_i} Settings: Title is missing");
+			}
+			$settings = Billrun_Util::getIn($process, ['settings'], []);
+			if (empty($settings['change_state_method']) && !empty($settings['change_state_url'])) {
+				throw new Exception("Process #{$p_i} Settings: HTTP Method is missing");
+			}
+			$headersErrors = Billrun_CollectionSteps_Notifiers_Http::getHeadersErrors($settings['change_state_headers'] ?? []);
+			if (!empty($headersErrors)) {
+				throw new Exception("Process #{$p_i} Settings: Collection State Change " . implode(', ', $headersErrors));
+			}
+			$min_debt = Billrun_Util::getIn($settings, 'min_debt', '');
+			if (!is_numeric($min_debt) || floatval($min_debt) < 0) {
+				throw new Exception("Process #{$p_i} Settings: Minimum debt must be numeric equal or greater then 0");
+			}
+			// Validate conditions
+			$conditions = Billrun_Util::getIn($process, ['conditions', 0, 'account', 'fields'], []);
+			if (empty($conditions) && $process_idx < $processes_count - 1) {
+				throw new Exception("Process #{$p_i} Conditions is missing");
+			}
+			foreach ($conditions as $condition_idx => $condition) {
+				$c_i = $condition_idx + 1;
+				if (empty(Billrun_Util::getIn($condition, 'field', ''))) {
+					throw new Exception("Process #{$p_i} Condition #{$c_i}: field is missing");
+				}
+				if (empty(Billrun_Util::getIn($condition, 'op', ''))) {
+					throw new Exception("Process #{$p_i} Condition #{$c_i}: operator is missing");
+				}
+			}
+			// Validate Stapes
+			$steps = Billrun_Util::getIn($process, ['steps'], []);
+			foreach ($steps as $step_idx => $step) {
+				$s_i = $step_idx + 1;
+				$do_after_days = Billrun_Util::getIn($step, 'do_after_days', '');
+				if (!is_numeric($do_after_days) || floatval($do_after_days) < 0) {
+					throw new Exception("Process #{$p_i} Step #{$s_i}: Trigger after days value must be numeric equal or greater than 0");
+				}
+			}
+
+		}
+		return true;
 	}
 	
 	protected function validatePaymentGatewaySettings(&$config, $pg, $paymentGateway) {
@@ -1418,7 +1511,7 @@ class ConfigModel {
 		if (empty($parserSettings['type'])) {
 			throw new Exception('No parser type selected');
 		}
-		$allowedParsers = array('separator', 'fixed', 'json', 'ggsn', 'tap3');
+		$allowedParsers = array('separator', 'fixed', 'json', 'ggsn', 'tap3', 'nsn');
 		if (!in_array($parserSettings['type'], $allowedParsers)) {
 			throw new Exception('Parser must be one of: ' . implode(',', $allowedParsers));
 		}
@@ -1847,5 +1940,19 @@ class ConfigModel {
 			$securePaymentGateways[] = $this->getSecurePaymentGateway($paymentGateway);
 		}
 		return $securePaymentGateways;
+	}
+
+	/**
+	 * Adds the 'urt' (Update Runtime) timestamp to the configuration data.
+	 * * We use this field because it captures millisecond precision, whereas 
+	 * the standard MongoDB '_id' field only captures seconds. This ensures 
+	 * correct sorting of configuration updates that occur within the same second.
+	 *
+	 * @param array $data
+	 * @return array The data with the 'urt' field added.
+	 */
+	protected function addUrt($data) {
+		$data['urt'] = new MongoDB\BSON\UTCDateTime();
+		return $data;
 	}
 }

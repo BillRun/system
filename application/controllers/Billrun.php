@@ -62,12 +62,19 @@ class BillrunController extends ApiController {
 		}
 		$rerun = $request->get('rerun');
 		$generatedPdf = $request->get('generate_pdf');
+		if (is_null($generatedPdf)) {
+			$generatedPdf = Billrun_Factory::config()
+				->getConfigValue('billrun.generate_pdf', true)
+				? 'true'
+				: 'false';
+		}
 		$currentBillrunKey = Billrun_Billingcycle::getBillrunKeyByTimestamp(null, $invoicingDay);
 		if ($billrunKey >= $currentBillrunKey) {
 			throw new Exception("Can't run billing cycle on active or future cycles");
 		}
-		if (Billrun_Billingcycle::isCycleRunning($billrunKey, $this->size, $invoicingDay)) {
-			throw new Exception("Already Running");
+		$host = Billrun_Util::getHostName();
+		if (Billrun_Billingcycle::isCycleRunningOnHost($billrunKey, $host, $this->size)) {
+			throw new Exception("Billing cycle $billrunKey is already running on host $host");
 		}
 		$cycleStatus = Billrun_Billingcycle::getCycleStatus($billrunKey, null, $invoicingDay);
 		if ($cycleStatus == 'finished' || $cycleStatus == 'to_rerun') {
@@ -77,7 +84,22 @@ class BillrunController extends ApiController {
 			Billrun_Factory::log("Rerunning cycle " . $billrunKey, Zend_Log::DEBUG);
 			Billrun_Billingcycle::removeBeforeRerun($billrunKey, $invoicingDay);
 		}
-
+		if (Billrun_Jobsmanager::getInstance()->isWorkerEnabled()) {
+			$jobSettings = [
+				'billrun_key' => $billrunKey,
+				'generate_pdf' => filter_var($generatedPdf, FILTER_VALIDATE_BOOLEAN)
+			];
+			if ($invoicingDay) {
+				$jobSettings['invoicing_day'] = $invoicingDay;
+			}
+			$schedule = $request->get('schedule');
+			$message = Billrun_Jobsmanager::getInstance()->push('Cycle', $jobSettings, null, $schedule);
+			$output = array (
+				'status' => 1,
+				'desc' => 'success',
+				'details' => $message,
+			);
+		} else {
 		$success = self::processCycle($billrunKey, $generatedPdf, $invoicingDay);
 		Billrun_Factory::log("Finished running cycle " . $billrunKey, Zend_Log::DEBUG);
 		$output = array (
@@ -85,6 +107,7 @@ class BillrunController extends ApiController {
 			'desc' => $success ? 'success' : 'error',
 			'details' => array(),
 		);
+		}
 		$this->setOutput(array($output));
 	}
 	
@@ -156,7 +179,19 @@ class BillrunController extends ApiController {
 			return $this->setError("Can't confirm invoices while the billing cycle run is ongoing", $request);
 		}
 		if (empty(Billrun_Billingcycle::getConfirmedCycles(array($billrunKey), $invoicingDay)) || !empty($invoices)) {
+			if (Billrun_Jobsmanager::getInstance()->isWorkerEnabled()) {
+				$jobSettings = [
+					'billrun_key' => $billrunKey,
+				];
+				if (!is_null($invoices)) {
+					$jobSettings['include_invoices'] = array_diff(Billrun_util::verify_array($invoicesId, 'int'), array(0));
+				}
+				$schedule = $request->get('schedule');
+				$message = Billrun_Jobsmanager::getInstance()->push('Confirm', $jobSettings, null, $schedule);
+				$success = $message ? 1 : 0;
+			} else {
 				$success = self::processConfirmCycle($billrunKey, $invoicesId, $invoicingDay);
+			}
 		} else {
 			return $this->setError("Cycle was confirmed already, or no invoices were found to confirm", $request);
 		}
@@ -184,7 +219,7 @@ class BillrunController extends ApiController {
 		$this->setOutput(array($output));
 	}
 
-	protected function render($tpl, array $parameters = null) {
+	protected function render(string $tpl, ?array $parameters = null): string {
 		return parent::render('index', $parameters);
 	}
 	
@@ -204,6 +239,7 @@ class BillrunController extends ApiController {
 		$params['mode'] = $request->get('charge_mode');
 		$params['min_invoice_date'] = $request->get('min_invoice_date');
 		$params['exclude_accounts'] = $request->get('exclude_accounts');
+		$params['uf'] = json_decode($request->get('uf') ?? '', true);
 		if (!$this->validateParams($params)) {
 			throw new Exception("One or more of the parameters of the 'charge' command is not valid");
 		}
@@ -243,7 +279,7 @@ class BillrunController extends ApiController {
 	 */
 	protected function chargeSync($mode, $params, $request) {
 		$aid = intval($params['aids']);
-		$paymentData = json_decode($request->get('payment_data'), JSON_OBJECT_AS_ARRAY);
+		$paymentData = json_decode($request->get('payment_data') ?? '', JSON_OBJECT_AS_ARRAY);
 		if (!empty($paymentData)) {
 			$params['payment_data'] = [
 				$aid => $paymentData,
@@ -350,6 +386,18 @@ class BillrunController extends ApiController {
 		if (!empty($invoicingDay)) {
 			$setting['invoicing_day'] = $invoicingDay;
 		}
+		$entry = Billrun_Billingcycle::getCycleDetails($billrunKey, $invoicingDay);
+		if (!empty($entry['job_md5'])) {
+			$setting['job_md5'] = $entry['job_md5'];
+			$setting['entry'] = $entry->getRawData();
+			if ($entry['count'] > 0) {
+				$setting['completion_percentage'] = round(min($entry['completed'] / $entry['count'], 1) * 100, 2); // min in case complete is more than count
+			} else if (isset($entry['zero_pages']) && $entry['zero_pages'] > 0) {
+				$setting['completion_percentage'] = 100;
+			} else {
+				$setting['completion_percentage'] = 0;
+			}
+		}
 		$output = array(
 			'status' => !empty($setting) ? 1 : 0,
 			'desc' => !empty($setting) ? 'success' : 'error',
@@ -363,10 +411,10 @@ class BillrunController extends ApiController {
 			throw new Exception('Need to pass correct billrun key');
 		}
 		//Prevent command line injection
-		if ((!in_array($generatedPdf,['true', 'false'])) || !is_numeric($billrunKey)) {
+		if ((!in_array($generatedPdf,['true', 'false'])) || !is_numeric($billrunKey) || (!is_null($invoicing_day) && !ctype_digit((string) $invoicing_day))) {
 			throw new Exception("One or more of the parameters of the 'cycle' command is not valid");
 		}
-		$cmd = 'php ' . APPLICATION_PATH . '/public/index.php ' . Billrun_Util::getCmdEnvParams() . ' --cycle --type customer --stamp ' . $billrunKey . ' generate_pdf=' . $generatedPdf . (!is_null($invoicing_day) ? ' invoicing_days=' . $invoicing_day : "");
+		$cmd = 'php ' . APPLICATION_PATH . '/public/index.php ' . Billrun_Util::getCmdEnvParams() . ' --cycle --type customer --stamp ' . escapeshellarg($billrunKey) . ' generate_pdf=' . $generatedPdf . (!is_null($invoicing_day) ? ' invoicing_days=' . escapeshellarg($invoicing_day) : "");
 		return Billrun_Util::forkProcessCli($cmd);
 	}
 
@@ -419,7 +467,7 @@ class BillrunController extends ApiController {
 			$cmd = 'php ' . APPLICATION_PATH . '/public/index.php ' . Billrun_Util::getCmdEnvParams() . ' --generate --type billrunToBill --stamp ' . escapeshellarg($billrunKey);
 		}
 		if (!empty($invoicing_day)) {
-			$cmd .= ' invoicing_days=' . escapeshellarg($invoicing_day);
+			$cmd .= ' invoicing_days=' . escapeshellarg(is_array($invoicing_day) ? implode(",", $invoicing_day): $invoicing_day);
 		}
 		return Billrun_Util::forkProcessCli(escapeshellcmd($cmd));
 	}
@@ -481,11 +529,12 @@ class BillrunController extends ApiController {
 	protected function buildCommandByParams($params) {
 		$paramsString = '';
 		foreach ($params as $key => $value) {
-			if (is_null($value)) {
+			if (is_null($value) || !is_scalar($value)) {
 				continue;
 			}
 			
-			$paramsString .= $key . '=' . $value . ' ';
+			// values are escaped as a whole argument - validation runs on a casted copy, not on the raw value
+			$paramsString .= escapeshellarg($key . '=' . trim($value, '"')) . ' ';
 		}
 		
 		return $paramsString;
@@ -503,8 +552,8 @@ class BillrunController extends ApiController {
 				case 'invoices':
 				case 'aids':
 				case 'exclude_accounts':
-					$values_array = !is_null($value) ? Billrun_Util::verify_array($value, 'int') : [];
-					if (!is_null($value) && empty($values_array)) {
+					$values_array = !is_null($value) ? Billrun_Util::verify_array(is_string($value) ? trim($value, '"') : $value) : [];
+					if (!is_null($value) && (empty($values_array) || count(array_filter($values_array, 'is_numeric')) !== count($values_array))) {
 						return false;
 					}
 					break;
@@ -515,16 +564,28 @@ class BillrunController extends ApiController {
 					break;
 				case 'pay_mode':
 				case 'mode':
-					$array = $name === 'pay_mode' ? ['one_payment', 'multiple_payments'] : ['refund', 'charge‎'];	
+					$array = $name === 'pay_mode' ? ['one_payment', 'multiple_payments'] : ['refund', 'charge'];	
 					if (!is_null($value) && !in_array(trim($value, '"'), $array)) {
 						return false;
 					}
+					break;
+				case 'uf':
 					break;
 				default:
 					return false;
 			}
 		}
 		return true;
+	}
+	
+	public function workerstatusAction() {
+		$workerStatus = Billrun_Jobsmanager::getInstance()->isWorkerEnabled();
+		$output = array (
+			'status' => $workerStatus ? 1 : 0,
+			'desc' => 'Worker status is ' . ($workerStatus ? 'enabled' : 'disabled'),
+			'details' => array(),
+		);
+		$this->setOutput(array($output));
 	}
 
 }

@@ -1,12 +1,18 @@
 actor: ApiTester
 bootstrap: ../_support/Helper/BillRun/bootstrap.php
+error_level: E_ALL & ~E_WARNING & ~E_NOTICE
 modules:
     enabled:
         - Asserts
         - \Helper\Api
         - \Helper\BillRunAPI
+        - \Helper\RealTimeApiHelper
+        - \Helper\Teldas
+        - \Helper\TestHelper
+        - \Helper\LogChecker
+        - \Helper\Aggregate
+        - \Helper\BillRun\Mockups\Crm
         - REST:
-            url: http://web
             depends: PhpBrowser
             part: Json
         - MongoDb:
@@ -17,3 +23,8 @@ modules:
 #              dump: "tests/_data/db_test_dump.tar.gz"
               populate: false
               cleanup: false
+    config:
+        PhpBrowser:
+            url: http://web
+            curl:
+                CURLOPT_TIMEOUT: 600

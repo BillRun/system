@@ -58,10 +58,13 @@ class Billrun_Cycle_Account_Invoice {
 
 	protected $totalGroupHashMap = array();
 	protected $groupingSumExtraFields = array();
+	public $groupingMinExtraFields;
+	public $groupingMaxExtraFields;
 	protected $groupingEnabled = true;
 
 	protected $aggregationTranslations = [];
 	protected $constructOptions = [];
+	protected $useMongoTransactions = false;
 
 
         /**
@@ -75,6 +78,10 @@ class Billrun_Cycle_Account_Invoice {
 		$this->initInvoiceDates();
 		$this->groupingEnabled = Billrun_Factory::config()->getConfigValue('billrun.grouping.enabled', true);
 		$this->groupingSumExtraFields = Billrun_Factory::config()->getConfigValue('billrun.grouping.sum_fields', array());
+		$this->useMongoTransactions = Billrun_Factory::config()->getConfigValue('customer.aggregator.db_transactions', false);
+		$this->groupingMinExtraFields = Billrun_Factory::config()->getConfigValue('billrun.grouping.min_fields', array());
+		$this->groupingMaxExtraFields = Billrun_Factory::config()->getConfigValue('billrun.grouping.max_fields', array());
+
 		$this->constructOptions = $options;
 	}
 
@@ -227,7 +234,47 @@ class Billrun_Cycle_Account_Invoice {
 	public function addConfigurableData() {
 		Billrun_Factory::dispatcher()->trigger('beforeAddInvoiceConfigurableData', array($this, &$this->data));
 		$this->aggregateIntoInvoice(Billrun_Factory::config()->getConfigValue('billrun.invoice.aggregate.account.final_data',array()));
+		$this->addLastBills();
 		Billrun_Factory::dispatcher()->trigger('afterAddInvoiceConfigurableData', array($this, &$this->data));
+	}
+
+	protected function addLastBills() {
+		$options = Billrun_Factory::config()->getConfigValue('billrun.last_bills', []);
+		if (empty($options)) {
+			return;
+		}
+		$invoiceData = $this->data->getRawData();
+		$count = null;
+		foreach ($options as $option) {
+			if (!empty($option['conditions']) && $this->isConditionsMeet($invoiceData, $option['conditions'])) {
+				$count = (int) ($option['count'] ?? 0);
+				break;
+			}
+		}
+		if ($count === null) {
+			return;
+		}
+		$priorBills = $count > 0 ? Billrun_Bill::getLatestValidBillsWithBalance($this->getAid(), $count) : [];
+		$currentBill = Billrun_Bill::buildBaseBillFromInvoice($invoiceData);
+		$total = !empty($priorBills) ? $priorBills[0]['balance'] : Billrun_Bill::getTotalDueForAccount($this->getAid(), null, true)['total'];
+		$currentBill['balance'] = $total + ($currentBill['due'] ?? 0);
+		$entries = array_merge([$currentBill], $priorBills);
+		$projected = [];
+		foreach ($entries as $entry) {
+			$projected[] = $this->projectLastBillsEntry($entry);
+		}
+		$invoiceData['last_bills'] = $projected;
+		$this->data->setRawData($invoiceData);
+	}
+
+	protected function projectLastBillsEntry(array $bill) {
+		$out = [];
+		foreach (['type', 'urt', 'invoice_id', 'txid', 'invoice_type', 'invoice_date', 'balance', 'amount', 'due', 'total_paid', 'left_to_pay', 'left', 'due_before_vat', 'vatable_left_to_pay'] as $field) {
+			if (isset($bill[$field])) {
+				$out[$field] = $bill[$field];
+			}
+		}
+		return $out;
 	}
 	/**
 	 * 
@@ -288,7 +335,7 @@ class Billrun_Cycle_Account_Invoice {
 			$invoiceRawData['invoice_id'] = $invoiceId;
 			$newRawData = $invoiceRawData;
 		}
-		$this->data->setRawData($newRawData);		
+		$this->data->setRawData($newRawData);
 
 	}
 
@@ -300,12 +347,49 @@ class Billrun_Cycle_Account_Invoice {
 	protected function setSubscribers(array $invoiceRawData) {
 		// Add the subscribers.
 		$invoiceSubs = Billrun_Util::getFieldVal($invoiceRawData['subs'], array());
+		// BRCD-785: tag each subs entry with its source account's parent_aid and full ancestor chain from
+		// the hierarchy metadata persisted on this invoice (attributes.hierarchy). Consumers can identify
+		// each sub's position in the tree without re-querying. The lookup is a no-op for non-hierarchy
+		// invoices (no metadata present), so flat-tenant invoices keep their existing subs shape.
+		$hierarchyMeta = Billrun_Util::getIn($invoiceRawData, array('attributes', 'hierarchy'), array());
 		foreach ($this->subscribers as $currSub) {
-			$invoiceSubs[] = $currSub->getData();
+			$subData = $currSub->getData();
+			if (!empty($hierarchyMeta) && isset($subData['aid'])) {
+				$subAid = intval($subData['aid']);
+				$subData['parent_aid'] = Billrun_Util::getIn($hierarchyMeta, array($subAid, 'parent_aid'), null);
+				$subData['hierarchy_ancestors'] = $this->buildAncestorAids($subAid, $hierarchyMeta);
+			}
+			$invoiceSubs[] = $subData;
 		}
-		
+
 		$invoiceRawData['subs'] = $invoiceSubs;
 		return $invoiceRawData;
+	}
+
+	/**
+	 * BRCD-785: ordered list of ancestor aids for a contributing account, walking up the persisted
+	 * hierarchy metadata. Order is root -> immediate parent; the account itself is NOT included. Returns
+	 * an empty array for a root or when the metadata has no entry for the account.
+	 *
+	 * @param int $aid
+	 * @param array $hierarchyMeta
+	 * @return int[]
+	 */
+	protected function buildAncestorAids($aid, array $hierarchyMeta) {
+		$ancestors = array();
+		if (empty($hierarchyMeta) || !isset($hierarchyMeta[$aid])) {
+			return $ancestors;
+		}
+		$visited = array($aid => true); // don't include the account itself, and guard against cycles
+		$maxDepth = Billrun_Cycle_Hierarchy::getMaxDepth();
+		$current = Billrun_Util::getIn($hierarchyMeta, array($aid, 'parent_aid'), null);
+		while (!is_null($current) && !isset($visited[intval($current)]) && count($ancestors) <= $maxDepth) {
+			$current = intval($current);
+			$visited[$current] = true;
+			array_unshift($ancestors, $current);
+			$current = Billrun_Util::getIn($hierarchyMeta, array($current, 'parent_aid'), null);
+		}
+		return $ancestors;
 	}
 	
 	public function shouldKeepLinesinMemory($recordCount = 0) {
@@ -333,6 +417,15 @@ class Billrun_Cycle_Account_Invoice {
 	public function setUserFields(array $user_fields) {
 		$invoiceRawData = $this->getRawData();
 		$invoiceRawData['uf'] = $user_fields;
+		$this->data->setRawData($invoiceRawData);
+	}
+
+	public function setNote($note) {
+		if (empty($note)) {
+			return;
+		}
+		$invoiceRawData = $this->getRawData();
+		$invoiceRawData['note'] = $note;
 		$this->data->setRawData($invoiceRawData);
 	}
 	
@@ -429,12 +522,17 @@ class Billrun_Cycle_Account_Invoice {
 			Billrun_Factory::log("Deactivated account: {$this->aid} no need to create invoice.", Zend_Log::DEBUG);
 			return;
 		}
-		$ret = $this->billrun_coll->save($this->data);
-		if (!$ret) {
-			Billrun_Factory::log("Failed to create invoice for account " . $this->aid, Zend_Log::INFO);
+		
+		$rawData = $this->data->getRawData();
+		if ($this->useMongoTransactions) {
+			if (Billrun_Factory::db()->supportsTransactions()) {
+				$this->_saveWithTransaction($rawData);
+			} else {
+				Billrun_Factory::log("Mongo transactions enabled for cycle but not supported on this version. Proceeding without transaction.", Zend_Log::WARN);
+				$this->_saveWithoutTransaction($rawData);
+			}
 		} else {
-			Billrun_Factory::log("Created invoice " . $this->data['invoice_id'] . " for account " . $this->aid, Zend_Log::INFO);
-			Billrun_Factory::dispatcher()->trigger('afterAccountInvoiceSaved', array($this->data, &$this));
+			$this->_saveWithoutTransaction($rawData);
 		}
 	}
 	
@@ -475,8 +573,12 @@ class Billrun_Cycle_Account_Invoice {
 									return !empty($sub['sid']) && (!$ignoreSubsWithNoPlans || !is_null($sub['totals']['flat']['after_vat']) );
 								}));
 
-		if(	$hasActiveSubscribers || !empty($this->data['totals']['after_vat_rounded'])  || !empty($this->constructOptions['force_active']) ) {
-			 return true;
+		$overrideAccountValidation = false;
+		Billrun_Factory::dispatcher()->trigger('isAccountActiveForInvoicing',[  &$overrideAccountValidation  , $this->data ]);
+
+		if( $hasActiveSubscribers || $overrideAccountValidation ||
+			!empty($this->data['totals']['after_vat_rounded'])  || !empty($this->constructOptions['force_active']) ) {
+				return true;
 		}
 		$accountActivenessLinesHistory = Billrun_Factory::config()->getConfigValue("pricing.months_limit", 3);
 		if (is_numeric($accountActivenessLinesHistory)) {
@@ -490,7 +592,9 @@ class Billrun_Cycle_Account_Invoice {
 			'billrun'=>$this->key,
 			'usaget'=>['$nin'=>['flat']],
 		];
+		Billrun_Factory::log('Checking if there are recent lines for account ' . $this->aid . ' for billrun ' . $this->key, Zend_Log::DEBUG);
 		$hasUsageLines = !$this->lines->query($query)->cursor()->limit(1)->current()->isEmpty();
+
 		return $hasUsageLines;
 	}
 
@@ -550,6 +654,7 @@ class Billrun_Cycle_Account_Invoice {
 	 */
 	protected function sumUpGroupingTotalForAccount($currentTotalGroups, $subTotalGroups) {
 		foreach ($subTotalGroups as $group) {
+			$type = $group['grouping'];
 			if (isset($group['sid'])) {
 				continue;
 			}
@@ -564,15 +669,47 @@ class Billrun_Cycle_Account_Invoice {
 			$afterTax = $group['after_taxes'];
 			unset($group['after_taxes']);
 			$extraSumGroupData = [];
+			$extraMinGroupData = [];
+			$extraMaxGroupData = [];
 			// Unset extra sum grouping fields
-			foreach ($this->groupingSumExtraFields as $field) {
+			if(!empty($this->groupingSumExtraFields)){
+				$groupingSumExtraFields = $this->groupingSumExtraFields;
+			}else{
+				$groupingExtraFields = static::getGroupingExtraFields($type);
+				$groupingSumExtraFields = $groupingExtraFields['sum'] ?? [];
+			}
+			foreach ($groupingSumExtraFields as $field) {
 				Billrun_Util::setIn($extraSumGroupData, $field, Billrun_Util::getIn($group, $field, 0));
 				Billrun_Util::unsetInPath($group, $field);
 			}
-			$stamp = Billrun_Util::generateArrayStamp($group);
+			
+			// Unset extra min grouping fields
+			if(!empty($this->groupingMinExtraFields)){
+				$groupingMinExtraFields = $this->groupingMinExtraFields;
+			}else{
+				$groupingExtraFields = static::getGroupingExtraFields($type);
+				$groupingMinExtraFields = $groupingExtraFields['min'] ?? [];
+			}
+			foreach ($groupingMinExtraFields as $field) {
+				Billrun_Util::setIn($extraMinGroupData, $field, Billrun_Util::getIn($group, $field, null));
+				Billrun_Util::unsetInPath($group, $field);
+			}
+			
+			// Unset extra max grouping fields
+			if(!empty($this->groupingMaxExtraFields)){
+				$groupingMaxExtraFields = $this->groupingMaxExtraFields;
+			}else{
+				$groupingExtraFields = static::getGroupingExtraFields($type);
+				$groupingMaxExtraFields = $groupingExtraFields['max'] ?? [];
+			}
+			foreach ($groupingMaxExtraFields as $field) {
+				Billrun_Util::setIn($extraMaxGroupData, $field, Billrun_Util::getIn($group, $field, null));
+				Billrun_Util::unsetInPath($group, $field);
+			}
+			$stamp = Billrun_Util::generateArrayStamp($group, [], true);
 			$index = Billrun_Util::getIn($this->totalGroupHashMap, $stamp, null);
 			if (!isset($index)) {
-				$index = count($this->totalGroupHashMap);
+				$index = count($currentTotalGroups);
 				$currentTotalGroups[$index] = $group;
 				$this->totalGroupHashMap[$stamp] = $index;
 			}
@@ -582,12 +719,46 @@ class Billrun_Cycle_Account_Invoice {
 			$currentTotalGroups[$index]['taxes'] = Billrun_Util::getFieldVal($currentTotalGroups[$index]['taxes'], 0) + $taxes;
 			$currentTotalGroups[$index]['after_taxes'] = Billrun_Util::getFieldVal($currentTotalGroups[$index]['after_taxes'], 0) + $afterTax;
 			// Sum extra grouping fields
-			foreach ($this->groupingSumExtraFields as $field) {
+			foreach ($groupingSumExtraFields as $field) {
 				Billrun_Util::setIn($currentTotalGroups[$index], $field, Billrun_Util::getIn($currentTotalGroups[$index], $field, 0) + Billrun_Util::getIn($extraSumGroupData, $field, 0));
+			}
+			// min extra grouping fields
+			foreach ($groupingMinExtraFields as $field) {
+				Billrun_Util::setIn($currentTotalGroups[$index], $field, min(Billrun_Util::getIn($currentTotalGroups[$index], $field, Billrun_Util::getIn($extraMinGroupData, $field, null)), Billrun_Util::getIn($extraMinGroupData, $field, null)));
+			}	
+			// max extra grouping fields
+			foreach ($groupingMaxExtraFields as $field) {
+				Billrun_Util::setIn($currentTotalGroups[$index], $field, max(Billrun_Util::getIn($currentTotalGroups[$index], $field, Billrun_Util::getIn($extraMaxGroupData, $field, null)), Billrun_Util::getIn($extraMaxGroupData, $field, null)));
 			}	
 		}
 		return $currentTotalGroups;
 	}
+
+	public static function getGroupingExtraFields($type){
+		$groupingExtraFields = [];
+		$grouping = Billrun_Factory::config()->getConfigValue('billrun.grouping', []);
+		foreach($grouping as $groupingStructure){
+			if($groupingStructure['name'] == $type){
+				foreach ($groupingStructure['fields'] as $field) {
+					if (!isset($field['field_name']) || !isset($field['op'])) {
+						continue;
+					}
+					if ($field['op'] === 'sum') {
+						$groupingExtraFields['sum'][] = $field['field_name'];
+					}elseif ($field['op'] === 'min') {
+						$groupingExtraFields['min'][] = $field['field_name'];
+					}elseif ($field['op'] === 'max') {
+						$groupingExtraFields['max'][] = $field['field_name'];
+					}
+
+				}
+			}
+			
+		}
+		return $groupingExtraFields;
+	}
+	
+
 	
 	public function setInvoicingDay(&$rawData, $attributes) {
 		$config = Billrun_Factory::config();
@@ -597,4 +768,146 @@ class Billrun_Cycle_Account_Invoice {
 	public function addAggragtionTranslations($translations) {
 		$this->aggregationTranslations = array_merge($this->aggregationTranslations,$translations);
 	}
+
+	public function setdAdjustments($adj) {
+		if (empty($adj)) {
+			return;
+		}
+		$invoiceRawData = $this->getRawData();
+		$invoiceRawData['adjusted_from_invoices'] = $adj;
+		$this->data->setRawData($invoiceRawData);
+	}
+
+	protected function _saveWithTransaction(array $rawData)
+	{
+		$billrun_subs_coll = Billrun_Factory::db()->billrun_subsCollection();
+		$billrun_grouping_coll = Billrun_Factory::db()->billrun_groupingCollection();
+
+		$allSubscribersToSave = [];
+		$allGroupItemsToSave = [];
+
+		if (!empty($rawData['subs'])) {
+			foreach ($rawData['subs'] as &$subscriber) {
+				if (isset($subscriber['totals']['grouping']) && is_array($subscriber['totals']['grouping'])) {
+					foreach ($subscriber['totals']['grouping'] as $groupItem) {
+						$groupItem['sid'] = $subscriber['sid'];
+						$groupItem['billrun_key'] = $this->key;
+						$groupItem['aid'] = $this->aid;
+						$allGroupItemsToSave[] = new Mongodloid_Entity($groupItem);
+					}
+					unset($subscriber['totals']['grouping']);
+				}
+				$allSubscribersToSave[] = new Mongodloid_Entity($subscriber);
+			}
+		}
+
+		$billrunDoc = clone $this->data;
+		unset($billrunDoc['subs']);
+
+		$session = Billrun_Factory::db()->startSession();
+		$session->startTransaction();
+
+		try {
+			if (!empty($allSubscribersToSave)) {
+				$billrun_subs_coll->batchInsert($allSubscribersToSave, ['session' => $session]);
+			}
+			if (!empty($allGroupItemsToSave)) {
+				$billrun_grouping_coll->batchInsert($allGroupItemsToSave, ['session' => $session]);
+			}
+
+			$this->billrun_coll->save($billrunDoc, null, ['session' => $session]);
+			$this->data['_id'] = $billrunDoc['_id'];
+
+			$session->commitTransaction();
+			Billrun_Factory::log("Created invoice " . $this->data['invoice_id'] . " for account " . $this->aid, Zend_Log::INFO);
+			Billrun_Factory::dispatcher()->trigger('afterAccountInvoiceSaved', array($this->data, &$this));
+		} catch (Exception $e) {
+			$session->abortTransaction();
+			$errorMessage = $e->getMessage();
+			Billrun_Factory::log("Failed to create invoice for account {$this->aid}. Reason: " . $errorMessage, Zend_Log::ERR);
+			throw $e;
+		} finally {
+			$session->endSession();
+		}
+	}
+
+	protected function _saveWithoutTransaction(array $rawData)
+	{
+		$allSubscribersToSave = [];
+		$allGroupItemsToSave = [];
+		if (!empty($rawData['subs'])) {
+			foreach ($rawData['subs'] as &$subscriber) {
+				if (isset($subscriber['totals']['grouping']) && is_array($subscriber['totals']['grouping'])) {
+					foreach ($subscriber['totals']['grouping'] as $groupItem) {
+						$groupItem['sid'] = $subscriber['sid'];
+						$groupItem['billrun_key'] = $this->key;
+						$groupItem['aid'] = $this->aid;
+						$allGroupItemsToSave[] = new Mongodloid_Entity($groupItem);
+					}
+					unset($subscriber['totals']['grouping']);
+				}
+				$allSubscribersToSave[] = new Mongodloid_Entity($subscriber);
+			}
+		}
+
+		$billrunDoc = clone $this->data;
+		unset($billrunDoc['subs']);
+		$billrun_subs_coll = Billrun_Factory::db()->billrun_subsCollection();
+		$billrun_grouping_coll = Billrun_Factory::db()->billrun_groupingCollection();
+
+		try {
+			if (!empty($allSubscribersToSave)) {
+				$billrun_subs_coll->batchInsert($allSubscribersToSave);
+			}
+			if (!empty($allGroupItemsToSave)) {
+				$billrun_grouping_coll->batchInsert($allGroupItemsToSave);
+			}
+
+			$this->billrun_coll->save($billrunDoc);
+			$this->data['_id'] = $billrunDoc['_id'];
+
+			Billrun_Factory::log("Created invoice " . $this->data['invoice_id'] . " for account " . $this->aid, Zend_Log::INFO);
+			Billrun_Factory::dispatcher()->trigger('afterAccountInvoiceSaved', array($this->data, &$this));
+		} catch (Exception $e) {
+			$errorMessage = $e->getMessage();
+			Billrun_Factory::log("Failed to create invoice for account {$this->aid}. Reason: " . $errorMessage, Zend_Log::ERR);
+			$this->cleanupFailedCycleData($billrun_subs_coll, $billrun_grouping_coll, $this->billrun_coll);
+			throw $e;
+		}
+	}
+
+	protected function cleanupFailedCycleData($subsColl, $groupingColl, $billrunColl)
+	{
+
+		$billrunKey = $this->key;
+		$accountId = $this->aid;
+
+		try {
+			$subsColl->remove([
+				'key' => $billrunKey,
+				'aid' => $accountId
+			]);
+		} catch (Exception $e) {
+			Billrun_Factory::log("Cleanup failed for subscribers in account {$accountId}: " . $e->getMessage(), Zend_Log::ERR);
+		}
+
+		try {
+			$groupingColl->remove([
+				'billrun_key' => $billrunKey,
+				'aid' => $accountId
+			]);
+		} catch (Exception $e) {
+			Billrun_Factory::log("Cleanup failed for grouping items in account {$accountId}: " . $e->getMessage(), Zend_Log::ERR);
+		}
+
+		try {
+			$billrunColl->remove([
+				'billrun_key' => $billrunKey,
+				'aid' => $accountId
+			]);
+		} catch (Exception $e) {
+			Billrun_Factory::log("Cleanup failed for main invoice in account {$accountId}: " . $e->getMessage(), Zend_Log::ERR);
+		}
+	}
+
 }

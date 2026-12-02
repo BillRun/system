@@ -38,8 +38,9 @@ abstract class Billrun_Bill_Payment extends Billrun_Bill {
 	 * Optional fields to be saved to the payment. For some payment methods they are mandatory.
 	 * @var array
 	 */
-	protected $optionalFields = array('payer_name', 'aaddress', 'azip', 'acity', 'IBAN', 'bank_name', 'BIC', 'cancel', 'RUM', 'correction', 'rejection', 'rejected', 'original_txid', 'rejection_code', 'source', 'pays', 'country', 'paid_by', 'vendor_response');
+	protected $optionalFields = array('payer_name', 'aaddress', 'azip', 'acity', 'IBAN', 'bank_name', 'BIC', 'cancel', 'RUM', 'correction', 'rejection', 'rejected', 'original_txid', 'rejection_code', 'source', 'pays', 'country', 'paid_by', 'vendor_response', 'payment_method', 'legacy_migration');
 	protected $known_sources;
+	public $forced_uf;
 	protected static $aids;
         
         const txIdLength = 13;
@@ -203,7 +204,7 @@ abstract class Billrun_Bill_Payment extends Billrun_Bill {
 				if (!$payment->getId()) {
 					$payment->setTxid();
 				}
-				$rawPayments[] = $payment->getRawData();
+				$rawPayments[] = $payment->zeroVoidedBalance()->getRawData();
 			}
 			$options = array(
 				'w' => 1,
@@ -221,6 +222,7 @@ abstract class Billrun_Bill_Payment extends Billrun_Bill {
 	 * @return Billrun_Bill_Payment
 	 */
 	public static function getInstanceByid($id, $read_preference = null) {
+		Billrun_Factory::log("Getting bill data by txid: " .$id, Zend_Log::DEBUG);
                 $id = self::padTxId($id);
 		$data = Billrun_Factory::db()->billsCollection()->query('txid', $id)->cursor()->setReadPreference($read_preference)->current();
 		if ($data->isEmpty()) {
@@ -254,7 +256,11 @@ abstract class Billrun_Bill_Payment extends Billrun_Bill {
 		$rawData['due'] = $rawData['due'] * -1;
 		$rawData['cancel'] = $this->getId();
 		$rawData['urt'] = date('c');
-		return new $className($rawData);
+		$cancellation = new $className($rawData);
+		// the constructor recomputes left / left_to_pay (updateLeft / updateLeftToPay),
+		// so the zeroing must run on the constructed object - zeroing $rawData
+		// would just be overwritten.
+		return $cancellation->zeroVoidedBalance();
 	}
 
 	public static function getClassByPaymentMethod($paymentMethod) {
@@ -277,12 +283,20 @@ abstract class Billrun_Bill_Payment extends Billrun_Bill {
 		$rawData['rejection_code'] = $response['status'];
 		$rawData['urt'] = date('c');
 		if (isset($response['additional_params'])) {
-			$rawData['vendor_response'] = $response['additional_params'];
-		}
+			$paymentMethodParams = $response['additional_params']['payment_method'] ?? array();
+			if(!empty($paymentMethodParams)){
+				$rawData['payment_method'] = $paymentMethodParams;
+				unset($response['additional_params']['payment_method']);
+			}
+			$rawData['vendor_response'] = array_merge($response['additional_params'], $rawData['vendor_response'] ?? []);		}
         if (isset($response['urt'])) {
 			$rawData['force_urt'] = $response['urt'];
 		}
-		return new $className($rawData);
+		$rejection = new $className($rawData);
+		// the constructor recomputes left / left_to_pay (updateLeft / updateLeftToPay),
+		// so the zeroing must run on the constructed object - zeroing $rawData
+		// would just be overwritten.
+		return $rejection->zeroVoidedBalance();
 	}
         
 	public function getId() {
@@ -409,6 +423,7 @@ abstract class Billrun_Bill_Payment extends Billrun_Bill {
 	public function markRejected() {
 		$this->data['rejected'] = true;
 		$this->data['waiting_for_confirmation'] = false;
+		$this->zeroVoidedBalance();
 		$this->detachPaidBills(false, false);
 		$this->detachPayingBills();
                 $this->unsetAllPendingLinkedBills();
@@ -457,6 +472,7 @@ abstract class Billrun_Bill_Payment extends Billrun_Bill {
 
 	public function markCancelled() {
 		$this->data['cancelled'] = true;
+		$this->zeroVoidedBalance();
                 $this->unsetAllPendingLinkedBills();
                 $this->setPending(false);
                 $this->setConfirmationStatus(false);
@@ -507,6 +523,7 @@ abstract class Billrun_Bill_Payment extends Billrun_Bill {
 		$this->data['waiting_for_confirmation'] = false;
 		$this->data['confirmation_time'] = new Mongodloid_Date();
                 $this->unsetAllPendingLinkedBills();
+								$this->data['paid'] = $this->isPaid();
 		$this->setUrt();
 		$this->save();
 		Billrun_Factory::dispatcher()->trigger('afterUpdateConfirmation', array($this->data));
@@ -539,6 +556,11 @@ abstract class Billrun_Bill_Payment extends Billrun_Bill {
 	public function setPaymentStatus($response, $gatewayName) {
 		$vendorResponse = array('name' => $gatewayName, 'status' => $response['status']);
 		$this->data['last_checked_pending'] = new Mongodloid_Date();
+		$paymentMethodParams = $response['additional_params']['payment_method'] ?? array();
+		if(!empty($paymentMethodParams)){
+			$this->data['payment_method'] = $paymentMethodParams;
+			unset($response['additional_params']['payment_method']);
+		}
 		$extraParams = isset($response['additional_params']) ? $response['additional_params'] : array();
 		$vendorResponse = array_merge($vendorResponse, $extraParams);
 		$this->data['vendor_response'] = $vendorResponse;
@@ -589,228 +611,352 @@ abstract class Billrun_Bill_Payment extends Billrun_Bill {
 			'completed' => 1,
 			'responses' => [],
 		];
+		Billrun_Factory::log("Checking if any aids were sent to the function", Zend_Log::DEBUG);
 		if (!empty($chargeOptions['aids'])) {
 			self::$aids = Billrun_Util::verify_array($chargeOptions['aids'], 'int');
+			Billrun_Factory::log("Found " . count(self::$aids) . " aids in the charge options. Verifying aids array", Zend_Log::DEBUG);
+
 		}
-		$switch_links = Billrun_Bill::shouldSwitchBillsLinks();
-		Billrun_Factory::log("Switch links flag value is " . ($switch_links ? "true" : "false"), Zend_Log::DEBUG);
+		Billrun_Factory::log("Processing size and page options", Zend_Log::DEBUG);
 		$size = !empty($chargeOptions['size']) ? (int) $chargeOptions['size'] : 100;
 		$page = !empty($chargeOptions['page']) ? (int) $chargeOptions['page'] : 0;
+		Billrun_Factory::log("Building filter query using page " . $page . " and size " . $size, Zend_Log::DEBUG);
 		$filtersQuery = self::buildFilterQuery($chargeOptions);
+		Billrun_Factory::log("Done building filter query. Processing pay mode option", Zend_Log::DEBUG);
 		$payMode = isset($chargeOptions['pay_mode']) ? $chargeOptions['pay_mode'] : 'one_payment';
+		Billrun_Factory::log("Processed pay mode is " . $payMode . ". Checking gad limit configuration", Zend_Log::DEBUG);
+		$gad_batch_limit = Billrun_Factory::config()->getConfigValue('subscribers.account.gad_limit', false, "int");
+		if ($gad_batch_limit) {
+			Billrun_Factory::log("Found gad batch limit of size " . $gad_batch_limit, Zend_Log::DEBUG);
+		} else {
+			Billrun_Factory::log("Couldn't find gad batch limit", Zend_Log::DEBUG);
+		}
 		Billrun_Factory::log("Page " . $page . ", size " . $size . ", pay mode " . $payMode, Zend_Log::DEBUG);
 		$paymentData = Billrun_Util::getIn($chargeOptions, 'payment_data', []);
+		$bills = [];
 		if (!empty($chargeOptions['bills'])) {
-			Billrun_Factory::log("Pulling aids data from " . count($chargeOptions['bills']) . " bills" , Zend_Log::DEBUG);
+			Billrun_Factory::log("Pulling aids data from " . count($chargeOptions['bills']) . " bills that were sent in the charge options", Zend_Log::DEBUG);
+			$bills = $chargeOptions['bills'];
+			Billrun_Factory::log("Pulled " . count($bills) . " bills that were sent", Zend_Log::DEBUG);
 			$customersAids = array_column($chargeOptions['bills'], 'aid');
+			Billrun_Factory::log("Pulled " . count($customersAids) . " accounts from the bills that were sent", Zend_Log::DEBUG);
 		} else {
+			Billrun_Factory::log("No bills were sent in the charge options. Building pagination query", Zend_Log::DEBUG);
 			$paginationQuery = self::getPaginationQuery($filtersQuery, $page, $size);
-			$paginationAids = iterator_to_array(Billrun_Factory::db()->billsCollection()->aggregateWithOptions($paginationQuery, array('allowDiskUse' => true)));
+			Billrun_Factory::log("Built pagination query, pulling bills from bills collection", Zend_Log::DEBUG);
+			$bills = iterator_to_array(Billrun_Factory::db()->billsCollection()->aggregateWithOptions($paginationQuery, array('allowDiskUse' => true)));
+			Billrun_Factory::log("Pulled " . count($bills) . " bills from bills collection", Zend_Log::DEBUG);
 			$customersAids = array();
-			Billrun_Factory::log("Pulling aids data from " . count($paginationAids) . " bills" , Zend_Log::DEBUG);
-			foreach ($paginationAids as $paginationResult) {
+			Billrun_Factory::log("Pulling aids data from " . count($bills) . " bills that were pulled from bills collection", Zend_Log::DEBUG);
+			foreach ($bills as $paginationResult) {
 				$customersAids[] = $paginationResult->getRawData()['_id'];
 			}
 		}
+		Billrun_Factory::log("Making sure aids array is unique", Zend_Log::DEBUG);
+		$customersAids = array_unique($customersAids);
+		Billrun_Factory::log("Setting gad batch limit to be the configured one/the number of aids processed - in case no limit was configured", Zend_Log::DEBUG);
+		if (empty($gad_batch_limit)) {
+			Billrun_Factory::log("No gad batch limit was configured. The number of unique aids," . count($customersAids) . ", will be the limit. Splitting the aids array to chunks that size", Zend_Log::DEBUG);
+			$gad_batch_limit = count($customersAids);
+		} else {
+			Billrun_Factory::log("Gad configured batch limit is " . $gad_batch_limit . ". Splitting the aids array to chunks that size" , Zend_Log::DEBUG);
+		}
+		$aids_batches = array_chunk($customersAids, $gad_batch_limit);
+		Billrun_Factory::log("Got " . count($aids_batches) . " aids chunks" , Zend_Log::DEBUG);
+		
 		$involvedAccounts = array();
 		$options = array('collect' => true, 'payment_gateway' => TRUE, 'payment_data' => $paymentData);
 		$options['pretend_bills'] = !empty($chargeOptions['bills']);
-		Billrun_Factory::log("Trying to pull relevant accounts according to the pulled aids" , Zend_Log::DEBUG);
+
+		$payment_manager = Billrun_PaymentManager::getInstance();
+		for ($i = 0; $i < count($aids_batches); $i++) {
+			$accounts_in_array = [];
+			Billrun_Factory::log("Processing aids batch number " . ($i + 1) . " out of " . count($aids_batches) . ", with " . count($aids_batches[$i]) . " aids" , Zend_Log::DEBUG);
+			$accounts_in_array = self::getAccountsToCharge($aids_batches[$i]);
+			Billrun_Factory::log("Processing " . count($accounts_in_array) . " accounts bills" , Zend_Log::DEBUG);
+			foreach ($aids_batches[$i] as $customerAid) {
+				Billrun_Factory::log("Checking if bills links should be switched for account " . $customerAid, Zend_Log::DEBUG);
+				$switch_links = Billrun_Bill::shouldSwitchBillsLinks($customerAid);
+				Billrun_Factory::log("Switch links value is " . ($switch_links ? "true" : "false") . " for account " . $customerAid . ". Trying to lock charge action for account " . $customerAid, Zend_Log::DEBUG);
+				if (!$payment_manager->lockPaymentAction(['action' => 'charge_account', 'aid' => $customerAid])) {
+					Billrun_Factory::log("Failed locking charge_account action for account " . $customerAid . ". Continue to the next account", Zend_Log::ALERT);
+					continue;
+				}
+				$accountIdQuery = self::buildFilterQuery(array('aids' => array($customerAid)));
+				$filtersQuery['$and'] = array($accountIdQuery);
+				Billrun_Factory::log("Preparing bills details to pay" , Zend_Log::DEBUG);
+				if (!empty($chargeOptions['bills'])) {
+					$billsDetails = array_filter($chargeOptions['bills'], function ($bill) use ($customerAid) {
+						return $bill['aid'] == $customerAid;
+					});
+				} else {
+					$billsDetails = iterator_to_array(Billrun_Bill::getBillsAggregateValues($filtersQuery, $payMode));
+				}
+				Billrun_Factory::log("Processing and trying to pay " . count($billsDetails) . " bills" , Zend_Log::DEBUG);
+				foreach ($billsDetails as $billDetails) {
+					Billrun_Factory::log("Processing bills for account " . $billDetails['aid'], Zend_Log::DEBUG);
+					$paymentParams = array();
+					$subscriber = $accounts_in_array[$billDetails['aid']];
+					// BRCD-785: when this account does not pay itself (is_payer=false), charge using the
+					// nearest payer ancestor's payment gateway. Resolved from current flags at execution time;
+					// the bill/payment still references the account's own aid (A/R stays put).
+					$defaultGatewayDetails = self::resolvePayerGatewayDetails($subscriber);
+					$gatewayDetails = Billrun_Util::getIn($paymentData, $billDetails['aid'], $defaultGatewayDetails);
+					if (!Billrun_PaymentGateway::isValidGatewayStructure($gatewayDetails)) {
+						Billrun_Factory::log("Non valid payment gateway for aid = " . $billDetails['aid'], Zend_Log::ALERT);
+						continue;
+					}
+					Billrun_Factory::log("Payment gateway is valid for account " . $billDetails['aid'] . ". Checking left to pay and left values", Zend_Log::DEBUG);
+					if (!Billrun_Util::isEqual($billDetails['left_to_pay'], 0, Billrun_Bill::precision) && !Billrun_Util::isEqual($billDetails['left'], 0, Billrun_Bill::precision)) {
+						Billrun_Factory::log("Wrong payment! left and left_to_pay fields are both set, Account id: " . $billDetails['aid'], Zend_Log::ALERT);
+						continue;
+					}
+					Billrun_Factory::log("Left to pay & left values are relevant for account " . $billDetails['aid'], Zend_Log::DEBUG);
+					if (Billrun_Util::isEqual($billDetails['left_to_pay'], 0, Billrun_Bill::precision) && Billrun_Util::isEqual($billDetails['left'], 0, Billrun_Bill::precision)) {
+						Billrun_Factory::log("Can't pay! left and left_to_pay fields are missing, Account id: " . $billDetails['aid'], Zend_Log::ALERT);
+						continue;
+					} else if (!empty($billDetails['left_to_pay'])) {
+						Billrun_Factory::log("left_to_pay value isn't empty. Setting payment params", Zend_Log::DEBUG);
+						$paymentParams['amount'] = $gatewayDetails['amount'] = $billDetails['left_to_pay'];
+						if ($payMode == 'multiple_payments') {
+							if (!isset($paymentParams['pays'])) {
+								$paymentParams['pays'] = [];
+							}
+							Billrun_Factory::log("Adding related bill according to the 'pays' field value, which includes " . count($paymentParams['pays']) . " bills", Zend_Log::DEBUG);
+							Billrun_Bill::addRelatedBill($paymentParams['pays'], $billDetails['type'], $billDetails['unique_id'], $paymentParams['amount'], $billDetails['invoices'][0]); //assume that could be only one invoice 
+						}
+						$paymentParams['dir'] = 'fc';
+					} else if (!empty($billDetails['left'])) {
+						Billrun_Factory::log("left value isn't empty. Setting payment params", Zend_Log::DEBUG);
+						$paymentParams['amount'] = $billDetails['left'];
+						$gatewayDetails['amount'] = -$billDetails['left'];
+						if ($payMode == 'multiple_payments') {
+							if (!isset($paymentParams['paid_by'])) {
+								$paymentParams['paid_by'] = [];
+							}
+							Billrun_Factory::log("Adding related bill according to the 'paid_by' field value, which includes " . count($paymentParams['paid_by']) . " bills", Zend_Log::DEBUG);
+							Billrun_Bill::addRelatedBill($paymentParams['paid_by'], $billDetails['type'], $billDetails['unique_id'], $paymentParams['amount'], $billDetails['invoices'][0]); //assume that could be only one invoice 
+						}
+						$paymentParams['dir'] = 'tc';
+					}
+					Billrun_Factory::log("Payment direction is " . $paymentParams['dir'], Zend_Log::DEBUG);
+					if ($payMode == 'one_payment' && !empty($billDetails['invoices']) && is_array($billDetails['invoices'])) {
+						Billrun_Factory::log("Pay mode is 'one payment', and invoices array was specified. Processing invoices array with " . count($billDetails['invoices']) . " invoices", Zend_Log::DEBUG);
+						foreach ($billDetails['invoices'] as $invoice) {
+							$id = isset($invoice['invoice_id']) ? $invoice['invoice_id'] : $invoice['txid'];
+							$amount = isset($invoice['left']) ? $invoice['left'] : $invoice['left_to_pay'];
+							if (Billrun_Util::isEqual($amount, 0, Billrun_Bill::precision)) {
+								continue;
+							}
+							$payDir = isset($invoice['left']) ? 'paid_by' : 'pays';
+							if (!isset($paymentParams[$payDir])) {
+								$paymentParams[$payDir] = [];
+							}
+							Billrun_Factory::log("Adding related invoice bill, according to the payment direction", Zend_Log::DEBUG);
+							Billrun_Bill::addRelatedBill($paymentParams[$payDir], $invoice['type'], $id, $amount, $invoice);
+						}
+					}
+					if (Billrun_Util::isEqual($paymentParams['amount'], 0, Billrun_Bill::precision)) {
+						continue;
+					}
+					Billrun_Factory::log("Building payment & gateway params before charging account " . $billDetails['aid'], Zend_Log::DEBUG);
+					$involvedAccounts[] = $paymentParams['aid'] = $billDetails['aid'];
+					$paymentParams['billrun_key'] = $billDetails['billrun_key'];
+					$gatewayDetails['currency'] = !empty($billDetails['currency']) ? $billDetails['currency'] : Billrun_Factory::config()->getConfigValue('pricing.currency');
+					$gatewayName = $gatewayDetails['name'];
+					$gatewayInstanceName = $gatewayDetails['instance_name'] ?? $gatewayDetails['name']; // temp fix for BRCD-4010
+					if (!empty($chargeOptions['uf'])) {
+						$paymentParams['uf'] = $chargeOptions['uf'];
+					}
+					$paymentParams['gateway_details'] = $gatewayDetails;
+					if ($gatewayDetails['amount'] > 0) {
+						Billrun_Factory::log("Charging account " . $billDetails['aid'] . ". Amount: " . $paymentParams['amount'], Zend_Log::INFO);
+					} else {
+						Billrun_Factory::log("Refunding account " . $billDetails['aid'] . ". Amount: " . $paymentParams['amount'], Zend_Log::INFO);
+					}
+					Billrun_Factory::log("Starting to pay bills", Zend_Log::INFO);
+					try {
+						$options['account'] = $subscriber;
+						$paymentResponse = $payment_manager->pay($billDetails['payment_method'], array($paymentParams), $options);
+						if (empty($paymentResponse['response'])) {
+							$paymentResponses['completed'] = 0;
+						} else {
+							$paymentResponses['responses'] += $paymentResponse['response'];
+						}
+					} catch (Exception $e) {
+						$paymentResponses['completed'] = 0;
+						Billrun_Factory::log($e->getMessage(). ", Stack Trace:\n" . $e->getTraceAsString(), Zend_Log::ALERT);
+						Billrun_Factory::log("Trying to release charge action for account " . $customerAid, Zend_Log::DEBUG);
+						if (!$payment_manager->releasePaymentAction(['action' => 'charge_account', 'aid' => $customerAid])) {
+							Billrun_Factory::log("Failed releasing charge_account action for account " . $customerAid, Zend_Log::ALERT);	
+						}
+						continue;
+					}
+					Billrun_Factory::log("Processing payment response payments", Zend_Log::DEBUG);
+					foreach ($paymentResponse['payment'] as $payment) {
+						$paymentData = $payment->getRawData();
+						$transactionId = $paymentData['payment_gateway']['transactionId'];
+						if (isset($paymentResponse['response'][$transactionId]['status']) && $paymentResponse['response'][$transactionId]['status'] === '000') {
+							if ($paymentData['gateway_details']['amount'] > 0) {
+								Billrun_Factory::log("Successful charging of account " . $paymentData['aid'] . ". Amount: " . $paymentData['amount'], Zend_Log::INFO);
+							} else {
+								Billrun_Factory::log("Successful refunding of account " . $paymentData['aid'] . ". Amount: " . $paymentData['amount'], Zend_Log::INFO);
+							}
+						}
+						self::updateAccordingToStatus($paymentResponse['response'][$transactionId], $payment, $gatewayName);
+						$completed = $paymentResponses['completed'];
+						if ($paymentResponse['response'][$transactionId]['stage'] != 'Completed') {
+							$completed = 0;
+						}
+						
+						if ($paymentResponse['response'][$transactionId]['stage'] == 'Rejected') {
+							$gateway = Billrun_PaymentGateway::getInstance($gatewayInstanceName);
+							$newPaymentParams['amount'] = $paymentData['amount'];
+							$newPaymentParams['aid'] = $paymentData['aid'];
+							$newPaymentParams['gateway_details'] = $paymentData['gateway_details'];
+							$newPaymentParams['dir'] = $paymentData['dir'];
+							$updatedPaymentParams = $gateway->handleTransactionRejectionCases($paymentResponse['response'][$transactionId], $newPaymentParams);
+							try {
+								if ($updatedPaymentParams) {
+									$paymentResponse = Billrun_PaymentManager::getInstance()->pay($paymentData['method'], array($updatedPaymentParams), $options);
+									$paymentResponses['responses'] += $paymentResponse['response'];
+									if ($paymentResponse['response'][$transactionId]['stage'] != 'Completed') {
+										$completed = $paymentResponses['completed'];
+									}
+									$newPaymentData = $paymentResponse['payment'][0]->getRawData();
+									$newTransactionId = $newPaymentData['payment_gateway']['transactionId'];
+									self::updateAccordingToStatus($paymentResponse['response'][$newTransactionId], $paymentResponse['payment'][0], $gatewayName);
+									if (isset($paymentResponse['response'][$newTransactionId]['status']) && $paymentResponse['response'][$newTransactionId]['status'] === '000') {
+										if ($newPaymentData['gateway_details']['amount'] > 0) {
+											Billrun_Factory::log("Successful charging of account " . $newPaymentData['aid'] . ". Amount: " . $newPaymentData['amount'], Zend_Log::INFO);
+										} else {
+											Billrun_Factory::log("Successful refunding of account " . $newPaymentData['aid'] . ". Amount: " . $newPaymentData['amount'], Zend_Log::INFO);
+										}
+									}
+								}
+							} catch (Exception $ex) {
+								Billrun_Factory::log($ex->getMessage() . ", Stack Trace:\n" . $e->getTraceAsString(), Zend_Log::ALERT);
+								Billrun_Factory::log("Trying to release charge action for account " . $customerAid, Zend_Log::DEBUG);
+								if (!$payment_manager->releasePaymentAction(['action' => 'charge_account', 'aid' => $customerAid])) {
+									Billrun_Factory::log("Failed releasing charge_account action for account " . $customerAid, Zend_Log::ALERT);	
+								}
+							}
+						}
+						
+						$paymentResponses['completed'] = $completed;
+						if ($switch_links) {
+							Billrun_Factory::log("Switch links value is true. Detaching paid bills for payment " . $payment->getId(), Zend_Log::DEBUG);
+							$payment->detachPaidBills(true);
+						}
+					}
+				}
+				if ($switch_links) {
+					Billrun_Factory::log("Switch links value is true. Detaching pending payments for account " . $customerAid, Zend_Log::DEBUG);
+					Billrun_Bill_Payment::detachPendingPayments($customerAid);
+					Billrun_Factory::log("Switch links value is true. paying unpaid bills by over paying bills for account " . $customerAid, Zend_Log::DEBUG);
+					Billrun_Bill::payUnpaidBillsByOverPayingBills($customerAid, true, $switch_links);
+				}
+				Billrun_Factory::log("Trying to release charge action for account " . $customerAid, Zend_Log::DEBUG);
+				if (!$payment_manager->releasePaymentAction(['action' => 'charge_account', 'aid' => $customerAid])) {
+					Billrun_Factory::log("Failed releasing charge_account action for account " . $customerAid, Zend_Log::ALERT);	
+				}
+			}
+		}
+		
+		return $paymentResponses;
+	}
+
+	public static function getAccountsToCharge($customersAids) {
+		Billrun_Factory::log("Trying to pull " . count($customersAids) . " accounts" , Zend_Log::DEBUG);
 		$query['aid'] = array(
 			'$in' => $customersAids
 		);
 		$accounts = Billrun_Factory::account()->loadAccountsForQuery($query);
-		Billrun_Factory::log("Pulled " . count($accounts) . " accounts" , Zend_Log::DEBUG);
+		Billrun_Factory::log("Pulled " . count($accounts) . " accounts revisions" , Zend_Log::DEBUG);
 		if (!empty($accounts)) {
 			foreach ($accounts as $account) {
 				$accounts_in_array[$account['aid']] = $account;
 			}
 		}
-		$payment_manager = Billrun_PaymentManager::getInstance();
-		foreach ($customersAids as $customerAid) {
-			Billrun_Factory::log("Trying to lock charge action for account " . $customerAid, Zend_Log::DEBUG);
-			if (!$payment_manager->lockPaymentAction(['action' => 'charge_account', 'aid' => $customerAid])) {
-				Billrun_Factory::log("Failed locking charge_account action for account " . $customerAid . ". Continue to the next account", Zend_Log::ALERT);
-				continue;
-			}
-			$accountIdQuery = self::buildFilterQuery(array('aids' => array($customerAid)));
-			$filtersQuery['$and'] = array($accountIdQuery);
-			Billrun_Factory::log("Preparing bills details to pay" , Zend_Log::DEBUG);
-			if (!empty($chargeOptions['bills'])) {
-				$billsDetails = array_filter($chargeOptions['bills'], function ($bill) use ($customerAid) {
-					return $bill['aid'] == $customerAid;
-				});
-			} else {
-				$billsDetails = iterator_to_array(Billrun_Bill::getBillsAggregateValues($filtersQuery, $payMode));
-			}
-			Billrun_Factory::log("Processing and trying to pay " . count($billsDetails) . " bills" , Zend_Log::DEBUG);
-			foreach ($billsDetails as $billDetails) {
-				Billrun_Factory::log("Processing bills for account " . $billDetails['aid'], Zend_Log::DEBUG);
-				$paymentParams = array();
-				$subscriber = $accounts_in_array[$billDetails['aid']];
-				$gatewayDetails = Billrun_Util::getIn($paymentData, $billDetails['aid'], $subscriber['payment_gateway']['active']);
-				if (!Billrun_PaymentGateway::isValidGatewayStructure($gatewayDetails)) {
-					Billrun_Factory::log("Non valid payment gateway for aid = " . $billDetails['aid'], Zend_Log::ALERT);
-					continue;
-				}
-				Billrun_Factory::log("Payment gateway is valid for account " . $billDetails['aid'] . ". Checking left to pay and left values", Zend_Log::DEBUG);
-				if (!Billrun_Util::isEqual($billDetails['left_to_pay'], 0, Billrun_Bill::precision) && !Billrun_Util::isEqual($billDetails['left'], 0, Billrun_Bill::precision)) {
-					Billrun_Factory::log("Wrong payment! left and left_to_pay fields are both set, Account id: " . $billDetails['aid'], Zend_Log::ALERT);
-					continue;
-				}
-				Billrun_Factory::log("Left to pay & left values are relevant for account " . $billDetails['aid'], Zend_Log::DEBUG);
-				if (Billrun_Util::isEqual($billDetails['left_to_pay'], 0, Billrun_Bill::precision) && Billrun_Util::isEqual($billDetails['left'], 0, Billrun_Bill::precision)) {
-					Billrun_Factory::log("Can't pay! left and left_to_pay fields are missing, Account id: " . $billDetails['aid'], Zend_Log::ALERT);
-					continue;
-				} else if (!empty($billDetails['left_to_pay'])) {
-					Billrun_Factory::log("left_to_pay value isn't empty. Setting payment params", Zend_Log::DEBUG);
-					$paymentParams['amount'] = $gatewayDetails['amount'] = $billDetails['left_to_pay'];
-					if ($payMode == 'multiple_payments') {
-						if (!isset($paymentParams['pays'])) {
-							$paymentParams['pays'] = [];
-						}
-						Billrun_Factory::log("Adding related bill according to the 'pays' field value, which includes " . count($paymentParams['pays']) . " bills", Zend_Log::DEBUG);
-						Billrun_Bill::addRelatedBill($paymentParams['pays'], $billDetails['type'], $billDetails['unique_id'], $paymentParams['amount'], $billDetails['invoices'][0]); //assume that could be only one invoice 
-					}
-					$paymentParams['dir'] = 'fc';
-				} else if (!empty($billDetails['left'])) {
-					Billrun_Factory::log("left value isn't empty. Setting payment params", Zend_Log::DEBUG);
-					$paymentParams['amount'] = $billDetails['left'];
-					$gatewayDetails['amount'] = -$billDetails['left'];
-					if ($payMode == 'multiple_payments') {
-						if (!isset($paymentParams['paid_by'])) {
-							$paymentParams['paid_by'] = [];
-						}
-						Billrun_Factory::log("Adding related bill according to the 'paid_by' field value, which includes " . count($paymentParams['paid_by']) . " bills", Zend_Log::DEBUG);
-						Billrun_Bill::addRelatedBill($paymentParams['paid_by'], $billDetails['type'], $billDetails['unique_id'], $paymentParams['amount'], $billDetails['invoices'][0]); //assume that could be only one invoice 
-					}
-					$paymentParams['dir'] = 'tc';
-				}
-				Billrun_Factory::log("Payment direction is " . $paymentParams['dir'], Zend_Log::DEBUG);
-				if ($payMode == 'one_payment' && !empty($billDetails['invoices']) && is_array($billDetails['invoices'])) {
-					Billrun_Factory::log("Pay mode is 'one payment', and invoices array was specified. Processing invoices array with " . count($billDetails['invoices']) . " invoices", Zend_Log::DEBUG);
-					foreach ($billDetails['invoices'] as $invoice) {
-						$id = isset($invoice['invoice_id']) ? $invoice['invoice_id'] : $invoice['txid'];
-						$amount = isset($invoice['left']) ? $invoice['left'] : $invoice['left_to_pay'];
-						if (Billrun_Util::isEqual($amount, 0, Billrun_Bill::precision)) {
-							continue;
-						}
-						$payDir = isset($invoice['left']) ? 'paid_by' : 'pays';
-						if (!isset($paymentParams[$payDir])) {
-							$paymentParams[$payDir] = [];
-						}
-						Billrun_Factory::log("Adding related invoice bill, according to the payment direction", Zend_Log::DEBUG);
-						Billrun_Bill::addRelatedBill($paymentParams[$payDir], $invoice['type'], $id, $amount, $invoice);
-					}
-				}
-				if (Billrun_Util::isEqual($paymentParams['amount'], 0, Billrun_Bill::precision)) {
-					continue;
-				}
-				Billrun_Factory::log("Building payment & gateway params before charging account " . $billDetails['aid'], Zend_Log::DEBUG);
-				$involvedAccounts[] = $paymentParams['aid'] = $billDetails['aid'];
-				$paymentParams['billrun_key'] = $billDetails['billrun_key'];
-				$gatewayDetails['currency'] = !empty($billDetails['currency']) ? $billDetails['currency'] : Billrun_Factory::config()->getConfigValue('pricing.currency');
-				$gatewayName = $gatewayDetails['name'];
-				$gatewayInstanceName = $gatewayDetails['instance_name'];
-				$paymentParams['gateway_details'] = $gatewayDetails;
-				if ((self::isChargeMode($chargeOptions) && $gatewayDetails['amount'] < 0) || (self::isRefundMode($chargeOptions) && $gatewayDetails['amount'] > 0)) {
-					Billrun_Factory::log('Skipping account ' . $paymentParams['aid'] . ' with amount ' . $gatewayDetails['amount'] . ' due to requested charge mode', Zend_Log::DEBUG);
-					continue;
-				}
-				if ($gatewayDetails['amount'] > 0) {
-					Billrun_Factory::log("Charging account " . $billDetails['aid'] . ". Amount: " . $paymentParams['amount'], Zend_Log::INFO);
-				} else {
-					Billrun_Factory::log("Refunding account " . $billDetails['aid'] . ". Amount: " . $paymentParams['amount'], Zend_Log::INFO);
-				}
-				Billrun_Factory::log("Starting to pay bills", Zend_Log::INFO);
-				try {
-					$options['account'] = $subscriber;
-					$paymentResponse = $payment_manager->pay($billDetails['payment_method'], array($paymentParams), $options);
-					if (empty($paymentResponse['response'])) {
-						$paymentResponses['completed'] = 0;
-					} else {
-						$paymentResponses['responses'] += $paymentResponse['response'];
-					}
-				} catch (Exception $e) {
-					$paymentResponses['completed'] = 0;
-					Billrun_Factory::log($e->getMessage(), Zend_Log::ALERT);
-					Billrun_Factory::log("Trying to release charge action for account " . $customerAid, Zend_Log::DEBUG);
-					if (!$payment_manager->releasePaymentAction(['action' => 'charge_account', 'aid' => $customerAid])) {
-						Billrun_Factory::log("Failed releasing charge_account action for account " . $customerAid, Zend_Log::ALERT);	
-					}
-					continue;
-				}
-				Billrun_Factory::log("Processing payment response payments", Zend_Log::DEBUG);
-				foreach ($paymentResponse['payment'] as $payment) {
-					$paymentData = $payment->getRawData();
-					$transactionId = $paymentData['payment_gateway']['transactionId'];
-					if (isset($paymentResponse['response'][$transactionId]['status']) && $paymentResponse['response'][$transactionId]['status'] === '000') {
-						if ($paymentData['gateway_details']['amount'] > 0) {
-							Billrun_Factory::log("Successful charging of account " . $paymentData['aid'] . ". Amount: " . $paymentData['amount'], Zend_Log::INFO);
-						} else {
-							Billrun_Factory::log("Successful refunding of account " . $paymentData['aid'] . ". Amount: " . $paymentData['amount'], Zend_Log::INFO);
-						}
-					}
-					self::updateAccordingToStatus($paymentResponse['response'][$transactionId], $payment, $gatewayName);
-					$completed = $paymentResponses['completed'];
-					if ($paymentResponse['response'][$transactionId]['stage'] != 'Completed') {
-						$completed = 0;
-					}
-					
-					if ($paymentResponse['response'][$transactionId]['stage'] == 'Rejected') {
-						$gateway = Billrun_PaymentGateway::getInstance($gatewayInstanceName);
-						$newPaymentParams['amount'] = $paymentData['amount'];
-						$newPaymentParams['aid'] = $paymentData['aid'];
-						$newPaymentParams['gateway_details'] = $paymentData['gateway_details'];
-						$newPaymentParams['dir'] = $paymentData['dir'];
-						$updatedPaymentParams = $gateway->handleTransactionRejectionCases($paymentResponse['response'][$transactionId], $newPaymentParams);
-						try {
-							if ($updatedPaymentParams) {
-								$paymentResponse = Billrun_PaymentManager::getInstance()->pay($paymentData['method'], array($updatedPaymentParams), $options);
-								$paymentResponses['responses'] += $paymentResponse['response'];
-								if ($paymentResponse['response'][$transactionId]['stage'] != 'Completed') {
-									$completed = $paymentResponses['completed'];
-								}
-								$newPaymentData = $paymentResponse['payment'][0]->getRawData();
-								$newTransactionId = $newPaymentData['payment_gateway']['transactionId'];
-								self::updateAccordingToStatus($paymentResponse['response'][$newTransactionId], $paymentResponse['payment'][0], $gatewayName);
-								if (isset($paymentResponse['response'][$newTransactionId]['status']) && $paymentResponse['response'][$newTransactionId]['status'] === '000') {
-									if ($newPaymentData['gateway_details']['amount'] > 0) {
-										Billrun_Factory::log("Successful charging of account " . $newPaymentData['aid'] . ". Amount: " . $newPaymentData['amount'], Zend_Log::INFO);
-									} else {
-										Billrun_Factory::log("Successful refunding of account " . $newPaymentData['aid'] . ". Amount: " . $newPaymentData['amount'], Zend_Log::INFO);
-									}
-								}
-							}
-						} catch (Exception $ex) {
-							Billrun_Factory::log($ex->getMessage(), Zend_Log::ALERT);
-							Billrun_Factory::log("Trying to release charge action for account " . $customerAid, Zend_Log::DEBUG);
-							if (!$payment_manager->releasePaymentAction(['action' => 'charge_account', 'aid' => $customerAid])) {
-								Billrun_Factory::log("Failed releasing charge_account action for account " . $customerAid, Zend_Log::ALERT);	
-							}
-						}
-					}
-					
-					$paymentResponses['completed'] = $completed;
-					if ($switch_links) {
-						Billrun_Factory::log("Switch links flag value is true. Detaching paid bills for payment " . $payment->getId(), Zend_Log::DEBUG);
-						$payment->detachPaidBills(true);
-					}
-				}
-			}
-			if ($switch_links) {
-				Billrun_Factory::log("Switch links flag value is true. Detaching pending payments for account " . $customerAid, Zend_Log::DEBUG);
-				Billrun_Bill_Payment::detachPendingPayments($customerAid);
-				Billrun_Factory::log("Switch links flag value is true. paying unpaid bills by over paying bills for account " . $customerAid, Zend_Log::DEBUG);
-				Billrun_Bill::payUnpaidBillsByOverPayingBills($customerAid, true, $switch_links);
-			}
-			Billrun_Factory::log("Trying to release charge action for account " . $customerAid, Zend_Log::DEBUG);
-			if (!$payment_manager->releasePaymentAction(['action' => 'charge_account', 'aid' => $customerAid])) {
-				Billrun_Factory::log("Failed releasing charge_account action for account " . $customerAid, Zend_Log::ALERT);	
-			}
+		return $accounts_in_array;
+	}
+
+	/**
+	 * BRCD-785: the payment-gateway details that should be charged for the given account.
+	 *
+	 * If the account pays itself (is_payer=true/absent) its own active gateway is used. Otherwise the
+	 * nearest ancestor up the parent_aid chain with is_payer=true is located (at execution time, from the
+	 * accounts' current revisions) and that ancestor's active gateway is used. Falls back to the account's
+	 * own gateway when no payer ancestor resolves (the caller's gateway-validity check then handles it).
+	 *
+	 * @param array|Mongodloid_Entity $account
+	 * @return mixed payment_gateway.active details (or null)
+	 */
+	protected static function resolvePayerGatewayDetails($account) {
+		$data = ($account instanceof Mongodloid_Entity) ? $account->getRawData() : (array) $account;
+		$ownGateway = Billrun_Util::getIn($data, array('payment_gateway', 'active'), null);
+		if (self::accountIsPayer($data)) {
+			return $ownGateway;
 		}
-		
-		return $paymentResponses;
+		$payerData = self::findPayerAccount($data);
+		if (!empty($payerData)) {
+			return Billrun_Util::getIn($payerData, array('payment_gateway', 'active'), $ownGateway);
+		}
+		return $ownGateway;
+	}
+
+	/**
+	 * Whether an account pays its own bills (is_payer true/absent).
+	 */
+	protected static function accountIsPayer($data) {
+		if (!array_key_exists('is_payer', $data) || is_null($data['is_payer'])) {
+			return true;
+		}
+		return Billrun_Util::toBool($data['is_payer'], true);
+	}
+
+	/**
+	 * Walk up the parent_aid chain to the nearest payer ancestor; null if none resolves.
+	 *
+	 * Intentionally resolves from each account's CURRENT (latest) revision, not an end-of-cycle snapshot:
+	 * per spec, charging/collection uses the payer in effect at execution time, so debt on older invoices
+	 * follows the account's latest is_payer/parent_aid. (This is why it loads via the account source
+	 * directly rather than through the cycle-scoped Billrun_Cycle_Hierarchy resolver.)
+	 *
+	 * @param array $data account raw data
+	 * @return array|null payer account raw data
+	 */
+	protected static function findPayerAccount($data) {
+		$maxDepth = Billrun_Cycle_Hierarchy::getMaxDepth();
+		$visited = array();
+		if (isset($data['aid'])) {
+			$visited[intval($data['aid'])] = true;
+		}
+		$parentAid = self::parentAidOf($data);
+		$hops = 0;
+		while (!is_null($parentAid) && !isset($visited[$parentAid]) && $hops <= $maxDepth) {
+			$visited[$parentAid] = true;
+			// only query keys allowed by Billrun_Account::buildQuery may be passed (an unknown key, e.g.
+			// 'type', makes the load fail and the charge silently falls back to the child's own gateway)
+			$parent = Billrun_Factory::account()->loadAccountForQuery(array('aid' => $parentAid));
+			if (empty($parent)) {
+				return null; // dangling parent
+			}
+			$parentData = ($parent instanceof Mongodloid_Entity) ? $parent->getRawData() : (array) $parent;
+			if (self::accountIsPayer($parentData)) {
+				return $parentData;
+			}
+			$parentAid = self::parentAidOf($parentData);
+			$hops++;
+		}
+		return null;
+	}
+
+	protected static function parentAidOf($data) {
+		if (!isset($data['parent_aid']) || $data['parent_aid'] === '' || is_null($data['parent_aid'])) {
+			return null;
+		}
+		return intval($data['parent_aid']);
 	}
 
 	/**
@@ -911,10 +1057,14 @@ abstract class Billrun_Bill_Payment extends Billrun_Bill {
 	}
 
 	public function markApproved($status, $read_preference = null) {
-		$switch_links = Billrun_Bill::shouldSwitchBillsLinks();
+		$aid = $this->getAid();
+		Billrun_Factory::log("Checking if bills links should be switched for account " . $aid, Zend_Log::DEBUG);
+		$switch_links = Billrun_Bill::shouldSwitchBillsLinks($aid);
 		if ($switch_links) {
+			Billrun_Factory::log("System should switch links for aid " . $aid . ". Detaching pending payments for account " . $aid, Zend_Log::DEBUG);
 			static::detachPendingPayments($this->getAid());
 			$this->detachPaidBills(true);
+			Billrun_Factory::log("Setting updated payment data after paying unpaid bills by over paying bills for aid " . $aid, Zend_Log::DEBUG);
 			$this->setUpdatedPaymentAfterPayingUnpaidBills(Billrun_Bill::payUnpaidBillsByOverPayingBills($this->getAid(), true, $switch_links));
 		}
 		foreach ($this->getPaidBills() as $bill) {
@@ -927,6 +1077,8 @@ abstract class Billrun_Bill_Payment extends Billrun_Bill {
 		$this->data['pending'] = $pending;
 		if (!$pending) {
 			$this->data['pending_covering_amount'] = 0;
+		}else{
+			$this->data['paid'] = "2";
 		}
 	}
 	
@@ -958,6 +1110,14 @@ abstract class Billrun_Bill_Payment extends Billrun_Bill {
 		if ($errorMessage) {
 			throw new Exception($errorMessage);
 		}
+
+		if (self::isChargeMode($chargeFilters)) {
+			$filtersQuery['due'] = ['$gt' => 0]; 
+		} elseif (self::isRefundMode($chargeFilters)) {
+			$filtersQuery['due'] = ['$lt' => 0]; 
+		}
+			
+			
 		if (!empty($chargeFilters['aids'])) {
 			$aids = Billrun_Util::verify_array($chargeFilters['aids'], 'int');
 			$aidsQuery = array('aid' => array('$in' => $aids));
@@ -997,7 +1157,7 @@ abstract class Billrun_Bill_Payment extends Billrun_Bill {
 		return isset($options['mode']) && $options['mode'] == 'charge';
 	}
 	
-	protected static function validateChargeFilters($filters) {
+	public static function validateChargeFilters($filters) {
 		$errorMessage = false;
 		if (isset($filters['aids']) && isset($filters['exclude_accounts'])) {
 			$errorMessage = "Wrong input! please choose between aids filter to exclude_accounts filter";
@@ -1010,6 +1170,9 @@ abstract class Billrun_Bill_Payment extends Billrun_Bill {
 		}
 		if (isset($filters['mode']) && !in_array($filters['mode'], array('charge', 'refund'))) {
 			$errorMessage = "Wrong input! mode can be charge or refund";
+		}
+		if (isset($filters['billrun_key']) && !Billrun_Util::isBillrunKey($filters['billrun_key'])) {
+			$errorMessage = "Wrong input! billrun key is invalid";
 		}
 		if (!$errorMessage) {
 			return self::validateArrayNumericValues($filters);
@@ -1167,6 +1330,7 @@ abstract class Billrun_Bill_Payment extends Billrun_Bill {
 		$deniedBy[$txId] = $amount;
 		$this->data['denied_by'] = isset($this->data['denied_by']) ? array_merge($this->data['denied_by'], $deniedBy) : $deniedBy;
 		$this->data['denied_amount'] = isset($this->data['denied_amount']) ? $this->data['denied_amount'] + $amount : $amount;
+		$this->zeroVoidedBalance();
 		$this->detachPaidBills();
 		$this->detachPayingBills();
 		$paymentSaved = $this->save();
@@ -1243,7 +1407,9 @@ abstract class Billrun_Bill_Payment extends Billrun_Bill {
 	public function setUserFields($data, $unsetOriginalUfFromData = false) {
 		$paymentUf = [];
 		$config = Billrun_Factory::config();
-		$confUserFields = $config->getConfigValue('payments.offline.uf', []);
+		$paymentUfConfig = $config->getConfigValue('payments.offline.uf', []);
+		$billUfConfig = $config->getConfigValue('bills.uf', []);
+		$confUserFields = array_unique(array_merge($paymentUfConfig, $billUfConfig));
 		$paymentData = ($this instanceof Billrun_Bill) ? $this->getRawData() : $this->getData();
 		if (!empty($confUserFields)) {
 			foreach ($confUserFields as $key => $field_name) {

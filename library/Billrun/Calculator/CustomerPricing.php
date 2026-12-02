@@ -89,10 +89,17 @@ class Billrun_Calculator_CustomerPricing extends Billrun_Calculator {
 
 	/**
 	 * balance that customer pricing update
-	 * 
+	 *
 	 * @param Billrun_Balance
 	 */
 	protected $balance;
+
+	/**
+	 * Tax calculator instance used to apply tax within the pricing calculator
+	 *
+	 * @var Billrun_Calculator_Tax
+	 */
+	protected $taxCalculator = null;
 
 	/**
 	 * prepaid minimum balance volume
@@ -138,7 +145,7 @@ class Billrun_Calculator_CustomerPricing extends Billrun_Calculator {
 			$this->vatable = $options['calculator']['vatable'];
 		}
 		if (isset($options['calculator']['unlimited_to_balances'])) {
-			$this->unlimited_to_balances = (boolean) ($options['calculator']['unlimited_to_balances']);
+			$this->unlimited_to_balances = (bool) ($options['calculator']['unlimited_to_balances']);
 		}
 		$this->months_limit = Billrun_Factory::config()->getConfigValue('pricing.months_limit', 0);
 		$this->billrun_lower_bound_timestamp = strtotime($this->months_limit . " months ago");
@@ -148,10 +155,6 @@ class Billrun_Calculator_CustomerPricing extends Billrun_Calculator {
 		}
 		//TODO: check how to remove call to loadRates
 		$this->balances = Billrun_Factory::db()->balancesCollection()->setReadPreference('RP_PRIMARY');
-
-		$this->active_billrun = Billrun_Billrun::getActiveBillrun();
-		$this->active_billrun_end_time = Billrun_Billingcycle::getEndTime($this->active_billrun);
-		$this->next_active_billrun = Billrun_Billingcycle::getFollowingBillrunKey($this->active_billrun);
 		
 		$this->aidsQueuedForRebalance = array_flip(Billrun_Util::verify_array(Billrun_Factory::db()->rebalance_queueCollection()->distinct('aid', array('end_time' => array('$exists' => false))), 'int'));
 	}
@@ -202,7 +205,7 @@ class Billrun_Calculator_CustomerPricing extends Billrun_Calculator {
 	}
 
 	public function updateRow($row) {
-                if (isset($this->aidsQueuedForRebalance[$row['aid']]) && $row['type'] !== "credit") {
+		if (isset($this->aidsQueuedForRebalance[$row['aid']]) && $row['type'] !== "credit") {
 			Billrun_Factory::log('Cancelling pricing for customer ' . $row['aid'] . ' as he\'s pending for rebalance', Zend_Log::DEBUG);
 			return false;
 		}
@@ -240,6 +243,7 @@ class Billrun_Calculator_CustomerPricing extends Billrun_Calculator {
 			$row->setRawData(array_merge($row->getRawData(), $totalPricingData, $foreignFields));
 			$row->set('rates', $rates);
 			$this->afterCustomerPricing($row);
+			$this->applyTaxToRow($row);
 			Billrun_Factory::dispatcher()->trigger('afterCalculatorUpdateRow', array(&$row, $this));
 		} catch (Exception $e) {
 			Billrun_Factory::log('Line with stamp ' . $row['stamp'] . ' crashed when trying to price it. got exception :' . $e->getCode() . ' : ' . $e->getMessage() . "\n trace :" . $e->getTraceAsString(), Zend_Log::ERR);
@@ -337,11 +341,41 @@ class Billrun_Calculator_CustomerPricing extends Billrun_Calculator {
 	}
 
 	public function getPossiblyUpdatedFields() {
-		return array_merge(parent::getPossiblyUpdatedFields(), array($this->pricingField, 'billrun', 'over_plan', 'in_plan', 'out_plan', 'plan_ref', 'usagesb', 'arategroups', 'over_arate', 'over_group', 'in_group', 'in_arate', 'rates', 'out_group', 'cf'));
+		return array_merge(parent::getPossiblyUpdatedFields(), array($this->pricingField, 'billrun', 'over_plan', 'in_plan', 'out_plan', 'plan_ref', 'usagesb', 'arategroups', 'over_arate', 'over_group', 'in_group', 'in_arate', 'rates', 'out_group', 'cf', 'tax_data', 'final_charge', 'before_rounding'));
 	}
 
 	public function getPricingField() {
 		return $this->pricingField;
+	}
+
+	/**
+	 * Get the tax calculator instance (lazy-loaded).
+	 *
+	 * @return Billrun_Calculator_Tax|false
+	 */
+	public function getTaxCalculator() {
+		if (is_null($this->taxCalculator)) {
+			$this->taxCalculator = Billrun_Calculator::getInstance(['type' => 'tax', 'autoload' => false]);
+		}
+		return $this->taxCalculator;
+	}
+
+	/**
+	 * Apply tax to a row using the configured tax calculator.
+	 * Clears any previously computed tax fields first so this method is safe to
+	 * call multiple times (e.g. after a plugin modifies aprice).
+	 *
+	 * @param Mongodloid_Entity|array $row (by reference)
+	 */
+	public function applyTaxToRow(&$row) {
+		$taxCalc = $this->getTaxCalculator();
+		if (!$taxCalc) {
+			return;
+		}
+		$result = $taxCalc->updateRow($row);
+		if ($result !== FALSE) {
+			$row = $result;
+		}
 	}
 
 	/**
@@ -354,11 +388,29 @@ class Billrun_Calculator_CustomerPricing extends Billrun_Calculator {
 
 	/**
 	 * @see Billrun_Calculator::getCalculatorQueueType
-	 * 
+	 *
 	 * @todo Move to trait because it also use by processor
 	 */
 	public function getCalculatorQueueType() {
 		return self::$type;
+	}
+
+	/**
+	 * Tax is applied within the pricing calculator (updateRow -> applyTaxToRow),
+	 * so a tax stage that directly follows pricing in queue.calculators is
+	 * already completed once pricing ran. Tag lines past it, so they leave the
+	 * queue when tax is the last stage, or reach the next queue calculator
+	 * (e.g. unify) without a separate tax run.
+	 *
+	 * @see Billrun_Calculator::getQueueTagType
+	 */
+	public function getQueueTagType() {
+		$queue_calculators = Billrun_Factory::config()->getConfigValue('queue.calculators', array());
+		$queue_id = array_search($this->getCalculatorQueueType(), $queue_calculators);
+		if ($queue_id !== FALSE && isset($queue_calculators[$queue_id + 1]) && $queue_calculators[$queue_id + 1] === 'tax') {
+			return 'tax';
+		}
+		return parent::getQueueTagType();
 	}
 
 	/**
@@ -372,7 +424,7 @@ class Billrun_Calculator_CustomerPricing extends Billrun_Calculator {
 			return false;
 		}
 		foreach ($line['rates'] as $rate) {
-			$arate = Billrun_Rates_Util::getRateByRef($rate['rate']);
+			$arate = Billrun_Rates_Util::getRateByRef($rate['rate'], true);
 			if (is_null($arate) || (!empty($arate['skip_calc']) && in_array(self::$type, $arate['skip_calc']))) {
 				return false;
 			}
@@ -397,16 +449,6 @@ class Billrun_Calculator_CustomerPricing extends Billrun_Calculator {
 
 	public static function getPrecision() {
 		return static::$precision;
-	}
-	
-	public function getActiveBillrunEndTime() {
-		return $this->active_billrun_end_time;
-	}
-	public function getActiveBillrun() {
-		return $this->active_billrun;
-	}
-	public function getNextActiveBillrun() {
-		return $this->next_active_billrun;
 	}
 	
 }

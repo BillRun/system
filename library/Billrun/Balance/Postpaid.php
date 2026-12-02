@@ -85,7 +85,8 @@ class Billrun_Balance_Postpaid extends Billrun_Balance {
 			$to = Billrun_Billingcycle::getBillrunEndTimeByDate($urtDate);
 			$period = "default";
 		}
-		$plan = Billrun_Factory::plan(array('name' => $this->row['plan'], 'time' => $urt, 'disableCache' => true));
+		$isRealtime = isset($this->row['realtime']) ? $this->row['realtime'] : false;
+		$plan = Billrun_Factory::plan(array('name' => $this->row['plan'], 'time' => $urt, 'disableCache' =>!$isRealtime, 'disable_cache_plan' => $isRealtime));
 		return $this->createBasicBalance($this->row['aid'], $this->row['sid'], $from, $to, $plan, $urt, $start_period, $period, $service_name, $service_id);
 	}
 	
@@ -156,6 +157,7 @@ class Billrun_Balance_Postpaid extends Billrun_Balance {
 			'new' => true,
 		);
 		Billrun_Factory::log()->log("Create empty balance, from: " . date("Y-m-d", $from) . " to: " . date("Y-m-d", $to) . ", if not exists for subscriber " . $sid, Zend_Log::DEBUG);
+		Billrun_Factory::dispatcher()->trigger('beforeCreateBasicBalance', array(&$update, $urt, $service_name));
 		$output = $this->collection()->findAndModify($query, $update, array(), $options, false);
 
 		if (!is_array($output)) {
@@ -220,6 +222,10 @@ class Billrun_Balance_Postpaid extends Billrun_Balance {
 			$update['$inc']['balance.totals.' . $balance_totals_key . '.cost'] = $pricingData[$this->pricingField];
 			$update['$inc']['balance.totals.' . $balance_totals_key . '.count'] = 1;
 			$update['$inc']['balance.cost'] = $pricingData[$this->pricingField];
+			if (isset($pricingData['final_charge'])) {
+				$update['$inc']['balance.totals.' . $balance_totals_key . '.cost_with_tax'] = $pricingData['final_charge'];
+				$update['$inc']['balance.cost_with_tax'] = $pricingData['final_charge'];
+			}
 			if (isset($pricingData['out_group'])) {
 				$update['$inc']['balance.totals.' . $row['usaget'] . '.out_group' . '.usagev'] = $pricingData['out_group'];
 			}
@@ -252,8 +258,12 @@ class Billrun_Balance_Postpaid extends Billrun_Balance {
 				// $subscriberSpent = $subscriberBalance['balance']['groups'][$groupSelected]['cost'];
 				$update['$inc']['balance.groups.' . $group . '.cost'] = $arategroup['cost'];
 				$update['$inc']['balance.groups.' . $group . '.count'] = 1;
-				$update['$set']['balance.groups.' . $group . '.left'] = $arategroup['left'];
-				$update['$set']['balance.groups.' . $group . '.total'] = $arategroup['total'];
+				if (empty($arategroup['counter_only'])) {
+					$update['$set']['balance.groups.' . $group . '.left'] = $arategroup['left'];
+					$update['$set']['balance.groups.' . $group . '.total'] = $arategroup['total'];
+				} else {
+					$update['$inc']['balance.groups.' . $group . '.usagev'] = $arategroup['usagev'];
+				}
 				if (isset($this->get('balance')['groups'][$group]['cost'])) {
 					$arategroup['usagesb'] = floatval($this->get('balance')['groups'][$group]['cost']);
 				} else {

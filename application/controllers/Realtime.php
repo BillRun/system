@@ -29,12 +29,30 @@ class RealtimeController extends ApiController {
 	 * method to execute real-time event
 	 */
 	public function execute() {
+		Billrun_Runtime::setRealtimeRequest();
 		$this->allowed();
 		Billrun_Factory::log("Execute realtime event", Zend_Log::INFO);
+		$this->setRealtimeReadPreference();
 		$this->setDataFromRequest();
 		$this->setEventData();
 		$data = $this->process();
 		return $this->respond($data);
+	}
+
+	protected function setRealtimeReadPreference() {
+		$readPreference = Billrun_Factory::config()->getConfigValue('db.realtime.readPreference', '');
+		$readPreferenceTags = Billrun_Factory::config()->getConfigValue('db.realtime.readPreferenceTags', []);
+		if (!empty($readPreference)) {
+			Billrun_Factory::log("Realtime: applying configured read preference: " . $readPreference, Zend_Log::DEBUG);
+			if (Billrun_Factory::db()->setReadPreference($readPreference) === false) {
+				Billrun_Factory::log("Realtime: invalid read preference configured (db.realtime.readPreference): " . $readPreference, Zend_Log::ERR);
+			}
+		} else if (!empty($readPreferenceTags)) {
+			Billrun_Factory::log("Realtime: applying nearest read preference with tags: " . json_encode($readPreferenceTags), Zend_Log::DEBUG);
+			if (Billrun_Factory::db()->setReadPreference('RP_NEAREST', $readPreferenceTags) === false) {
+				Billrun_Factory::log("Realtime: invalid read preference tags configured (db.realtime.readPreferenceTags): " . json_encode($readPreferenceTags), Zend_Log::ERR);
+			}
+		}
 	}
 
 	/**
@@ -63,7 +81,7 @@ class RealtimeController extends ApiController {
 
 		$this->event['uf'] = $decoder->decode($requestBody);
 	}
-	
+
 	/**
 	 * get input processor configuration
 	 *
@@ -121,7 +139,7 @@ class RealtimeController extends ApiController {
 	 */
 	protected function getRequestType() {
 		if (Billrun_Utils_Realtime::getRealtimeConfigValue($this->config, 'postpay_charge', 'general', false)) {
-			$this->event['skip_calc'] = array('unify');
+			//$this->event['skip_calc'] = array('unify');
 			return Billrun_Factory::config()->getConfigValue('realtimeevent.requestType.POSTPAY_CHARGE_REQUEST', "4");
 		}
 		
@@ -171,10 +189,7 @@ class RealtimeController extends ApiController {
 		if ($processor) {
 			$multiLines = !Billrun_Util::isAssoc($this->event);
 			$rows = $multiLines ? $this->event : [$this->event];
-			foreach ($rows as $row) {
-				$processor->addDataRow($row);
-			}
-			$processor->process($this->config);
+			$processor->process($this->config, $rows);
 			$data = $processor->getData()['data'];
 			$allLines = $processor->getAllLines();
 			return $multiLines ? $allLines : current($allLines);
@@ -210,15 +225,16 @@ class RealtimeController extends ApiController {
 		$response = $responder->getResponse();
 		Billrun_Factory::dispatcher()->trigger('realtimeAfterGetResponse', array($data, &$response));
 		$params = array('root' => 'response');
-		$response = $encoder->encode($response, $params);
-		$this->setOutput(array($response, 1));
+		$responseEncoded = $encoder->encode($response, $params);
+		$this->setOutput(array($responseEncoded, 1));
 
 		Billrun_Factory::log("Realtime req: " . print_R($this->event, 1), Billrun_Log::DEBUG);
 		Billrun_Factory::log("Realtime res: " . print_R($response, 1), Billrun_Log::DEBUG);
+		Billrun_Factory::log("Realtime res enc: " . print_R($responseEncoded, 1), Billrun_Log::DEBUG);
 		$this->updateLineResponse($data, $response);
 		return $response;
 	}
-	
+
 	/**
 	 * method to return the collection the initial line exists
 	 * in prepaid it would be archive collection, while postpaid it will be lines collection

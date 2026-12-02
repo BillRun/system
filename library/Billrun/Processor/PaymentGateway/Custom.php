@@ -14,6 +14,7 @@ class Billrun_Processor_PaymentGateway_Custom extends Billrun_Processor_Updater 
 	public $now;
 	protected $configByType;
 	protected $bills;
+	public $log;
 	protected $fileType;
 	protected $receiverSource;
 	protected $gatewayName;
@@ -68,33 +69,34 @@ class Billrun_Processor_PaymentGateway_Custom extends Billrun_Processor_Updater 
 		Billrun_Factory::log("Parsing data...", Zend_Log::DEBUG);
 		$parser = $this->getParser();
 		$parser->resetData();
+		$this->resetInformationArray();
 		$parser->setHeaderStructure($headerStructure);
 		$parser->setDataStructure($dataStructure);
-		try{
+        try{
 			$parser->parse($this->fileHandler);
-		} catch(Exception $ex) {
-			Billrun_Factory::log()->log($ex->getMessage(), Zend_Log::ERR);
-			Billrun_Factory::log()->log('Something went wrong while processing the file', Zend_Log::ALERT);
-			return false;
-		}
-		Billrun_Factory::log("Finished parsing", Zend_Log::DEBUG);
-		$this->headerRows = $parser->getHeaderRows();
-		$this->trailerRows = $parser->getTrailerRows();
-		$parsedData = $parser->getDataRows();
-		$rowCount = 0;
-		Billrun_Factory::log("Formating parsed data, and adding stamp field", Zend_Log::DEBUG);
-		foreach ($parsedData as $index => $line) {
-            $line = $this->formatLine($line,$dataStructure);
-			$row = $this->getBillRunLine($line, $index);
-			if (!$row){
-				return false;
+			Billrun_Factory::log("Finished parsing", Zend_Log::DEBUG);
+			$this->headerRows = $parser->getHeaderRows();
+			$this->trailerRows = $parser->getTrailerRows();
+			$parsedData = $parser->getDataRows();
+			$rowCount = 0;
+			Billrun_Factory::log("Formating parsed data, and adding stamp field", Zend_Log::DEBUG);
+			foreach ($parsedData as $index => $line) {
+				$line = $this->formatLine($line,$dataStructure);
+				$row = $this->getBillRunLine($line, $index);
+				if (!$row){
+					return false;
+				}
+				$row['row_number'] = ++$rowCount;
+				$this->addDataRow($row);
 			}
-			$row['row_number'] = ++$rowCount;
-			$this->addDataRow($row);
-		}
+		} catch(Exception $ex) {
+            Billrun_Factory::log()->log($ex->getMessage(), Zend_Log::ERR);
+			Billrun_Factory::log()->log('Something went wrong while processing/parsing the file', Zend_Log::ALERT);
+			$this->updateLogFile();
+            return false;
+        }
 		$this->data['header'] = array('header' => TRUE); //TODO
         $this->data['trailer'] = array('trailer' => TRUE); //TODO
-		$this->resetInformationArray();
 		return true;
 	}
         
@@ -114,30 +116,52 @@ class Billrun_Processor_PaymentGateway_Custom extends Billrun_Processor_Updater 
 
 	protected function formatLine($row, $dataStructure) {
 		foreach ($dataStructure as $index => $paramObj) {
-				if (isset($paramObj['value_mult'])) {
-					$row[$paramObj['name']] = floatval($row[$paramObj['name']]) * floatval($paramObj['value_mult']);
-				}
+		if (isset($paramObj['value_mult'])) {
+			$row[$paramObj['name']] = floatval($row[$paramObj['name']]) * floatval($paramObj['value_mult']);
+		}
 		if(isset($paramObj['decimals'])){
-				$value = intval($row[$paramObj['name']]);
+			$value = intval($row[$paramObj['name']]);
 			$row[$paramObj['name']] = (float)($value/pow(10,$paramObj['decimals']));
+		}
+		if (isset($paramObj['type']) && $paramObj['type'] == "date") {
+			if (!isset($paramObj['format'])) {
+				$message = $paramObj['name'] . ' field was defined as date field, but without date format. Default BillRun format was taken';
+				Billrun_Factory::log($message, Zend_Log::WARN);
+				$this->informationArray['warnings'][] = $message;
+				$paramObj['format'] = Billrun_Base::base_datetimeformat;
 			}
-			if (isset($paramObj['type']) && $paramObj['type'] == "date") {
-				if (!isset($paramObj['format'])) {
-					$message = $paramObj['name'] . ' field was defined as date field, but without date format. Default BillRun format was taken';
-					Billrun_Factory::log($message, Zend_Log::WARN);
-					$this->informationArray['warnings'][] = $message;
-					$paramObj['format'] = Billrun_Base::base_datetimeformat;
-				}
-				$row[$paramObj['name']] = Billrun_Processor_Util::getRowDateTime($row, $paramObj['name'], $paramObj['format'])->format(Billrun_Base::base_datetimeformat);
-			}
-			if (isset($paramObj['substring'])) {
-				if (!isset($paramObj['substring']['offset']) || !isset($paramObj['substring']['length'])) {
-					$message = "Field name " . $paramObj['name'] . " config was defined incorrectly when generating file type " . $this->configByType['file_type'];
-					$this->logFile->updateLogFileField('errors', $message);
+			$datetime = Billrun_Processor_Util::getRowDateTime($row, $paramObj['name'], $paramObj['format']);
+			if (!($datetime instanceof DateTime)) {
+				if (!empty($this->dateField) && (Billrun_Util::getIn($this->dateField, 'source', "") == "data") && (Billrun_Util::getIn($this->dateField, 'field', "") == $paramObj["name"])) {
+					$message = $paramObj['name'] . ' field was defined as date field, but the date value "' . $row[$paramObj['name']] . '" couldn\'t be formatted. Current time will be taken instead';
+					Billrun_Factory::log($message, Zend_Log::ERR);
+					$this->informationArray['errors'][] = $message;
+				} else {
+					$message = $paramObj['name'] . ' field could not be parsed as a date using format ' . $paramObj['format'];
+					$this->informationArray['errors'][] = $message;
 					throw new Exception($message);
 				}
-				$row[$paramObj['name']] = substr($row[$paramObj['name']], $paramObj['substring']['offset'], $paramObj['substring']['length']);
-                }
+			} else {
+				$row[$paramObj['name']] = $datetime->format(Billrun_Base::base_datetimeformat);
+			}
+		}
+		if (isset($paramObj['substring'])) {
+			if (!isset($paramObj['substring']['offset']) || !isset($paramObj['substring']['length'])) {
+				$message = "Field name " . $paramObj['name'] . " config was defined incorrectly when generating file type " . $this->configByType['file_type'];
+				$this->logFile->updateLogFileField('errors', $message);
+				throw new Exception($message);
+			}
+			$row[$paramObj['name']] = substr($row[$paramObj['name']], $paramObj['substring']['offset'], $paramObj['substring']['length']);
+		}
+		if (isset($paramObj['replace_regex'])) {
+			$value = preg_replace($paramObj['replace_regex']['regex'], $paramObj['replace_regex']['replace_with'], $row[$paramObj['name']]);
+			if(!isset($value)){
+				$message = "Field name " . $paramObj['name'] . " config was defined incorrectly for replace_regex when generating file type " . $this->configByType['file_type'];
+				throw new Exception($message);
+
+			}
+			$row[$paramObj['name']] = $value;
+		}
 		}
 		return $row;
 	}
@@ -164,29 +188,28 @@ class Billrun_Processor_PaymentGateway_Custom extends Billrun_Processor_Updater 
 			}
 			$this->updateLogCollection($fileCorrelationObj);
 		}
-        if(isset($currentProcessor['file_status']) && !empty($currentProcessor['file_status'])){
+                if(isset($currentProcessor['file_status']) && !empty($currentProcessor['file_status'])){
 			Billrun_Factory::log("File status is " . $currentProcessor['file_status'], Zend_Log::DEBUG);
-			if ($currentProcessor['file_status'] == 'only_rejections' || $currentProcessor['file_status'] == 'only_acceptance') {
-				$currentFileCount = $this->getCurrentFileCount() + 1;
+                if ($currentProcessor['file_status'] == 'only_rejections' || $currentProcessor['file_status'] == 'only_acceptance') {
+                        $currentFileCount = $this->getCurrentFileCount() + 1;
 				Billrun_Factory::log("Current file count is " . $currentFileCount . ", out of " . $fileConfCount, Zend_Log::DEBUG);
-				$this->informationArray['file_count'] = $currentFileCount;
+                    $this->informationArray['file_count'] = $currentFileCount;
 				if (($currentFileCount) > $fileConfCount) {
 					$message = 'Too many files were received for correlatedValue: ' . $this->correlatedValue . '. Only the first ' . $fileConfCount . ' files were updated in the Data Base';
-					Billrun_Factory::log($message , Zend_Log::ALERT);
-					$this->informationArray['errors'] = $message;
-					return False;
+                        Billrun_Factory::log($message , Zend_Log::ALERT);
+                        $this->informationArray['errors'] = $message;
+                        return False;
 				} else {
 					if($currentFileCount == $fileConfCount) {
-						$this->informationArray['last_file'] = true;
-					}
-				}
-			}
-		}
-		$this->informationArray = array_merge($this->informationArray, $this->getCustomPaymentGatewayFields());
+                            $this->informationArray['last_file'] = true;
+                            }
+                        }
+                    }
+                }
+				$this->informationArray = array_merge($this->informationArray, $this->getCustomPaymentGatewayFields());
 		Billrun_Factory::log("Updating records by rows...", Zend_Log::DEBUG);
 		$this->updatePaymentsByRows($data, $currentProcessor);
-		$this->informationArray['process_time'] = new Mongodloid_Date($this->now);
-        $this->updateLogFile();
+                $this->updateLogFile();
 	}
 
 	protected function getRowDateTime($dateStr) {
@@ -221,7 +244,7 @@ class Billrun_Processor_PaymentGateway_Custom extends Billrun_Processor_Updater 
 			return $settingsByType['file_type'] === $this->fileType;
 		}));
 		if ($currentProcessor['file_status'] == 'only_rejections' || $currentProcessor['file_status'] == 'only_acceptance') {
-		$currentFileCount = $this->getCurrentFileCount();
+		$currentFileCount = $this->getCurrentFileCount() + 1;
 		$fileStatus = isset($currentProcessor['file_status']) ? $currentProcessor['file_status'] : null;
 		$fileConfCount = isset($currentProcessor['response_files_count']) ? $currentProcessor['response_files_count'] : null;
 		$fileCorrelationObj = isset($currentProcessor['correlation']) ? $currentProcessor['correlation'] : null;
@@ -240,19 +263,30 @@ class Billrun_Processor_PaymentGateway_Custom extends Billrun_Processor_Updater 
 		Billrun_Factory::log("Found original file' stamp : " . $origFileStamp . ". Pulling relevant bills...", Zend_Log::DEBUG);
 		$relevantBills = $this->getOrigFileBills($origFileStamp);
 		Billrun_Factory::log("Updating " . count($relevantBills) . " relevant bills", Zend_Log::DEBUG);
+		$bills_counter = 0;
 		foreach ($relevantBills as $bill) {
+			$bills_counter++;
 			if (!($bill instanceof Billrun_Bill)) {
 				$bill = Billrun_Bill::getInstanceByData($bill);
 			} 
+			$txid = $bill->getId();
+			Billrun_Factory::log("Updating bill number " . $bills_counter . ", with txid " . $txid, Zend_Log::DEBUG);
 			if ($fileStatus == 'only_rejections') {
+				Billrun_Factory::log("Trying to approve bill with txid " . $txid, Zend_Log::DEBUG);
 				$customFields = $this->getCustomPaymentGatewayFields();
+				Billrun_Factory::log("Setting and saving cpf extra fields to bill with txid " . $txid, Zend_Log::DEBUG);
 				$bill->setExtraFields($customFields, array_keys($customFields));
+				Billrun_Factory::log("Marking bill with txid " . $txid . " as approved", Zend_Log::DEBUG);
 				$bill->markApproved('Completed', 'RP_PRIMARY');
+				Billrun_Factory::log("Setting bill with txid " . $txid . " pending flag", Zend_Log::DEBUG);
 				$bill->setPending(false);
+				Billrun_Factory::log("Updating and saving bill with txid " . $txid . " confirmation fields", Zend_Log::DEBUG);
 				$bill->updateConfirmation();
+				Billrun_Factory::log("Saving bill with txid " . $txid, Zend_Log::DEBUG);
 				$bill->save();
                 $this->informationArray['transactions']['confirmed']++;
 				$billData = $bill->getRawData();
+				Billrun_Factory::log("Calling triggered 'afterRefundSuccess'/'afterChargeSuccess' relevant function", Zend_Log::DEBUG);
 				if (isset($billData['left_to_pay']) && $billData['due']  > (0 + Billrun_Bill::precision)) {
 					Billrun_Factory::dispatcher()->trigger('afterRefundSuccess', array($billData));
 				}
@@ -260,15 +294,22 @@ class Billrun_Processor_PaymentGateway_Custom extends Billrun_Processor_Updater 
 					Billrun_Factory::dispatcher()->trigger('afterChargeSuccess', array($billData));
 				}
 			} else if ($fileStatus == 'only_acceptance') {
+				Billrun_Factory::log("Trying to reject bill with txid " . $txid, Zend_Log::DEBUG);
 				$billData = $bill->getRawData();
+				Billrun_Factory::log("Parsing bill with txid " . $txid . " method", Zend_Log::DEBUG);
 				$billData['method'] = isset($billData['payment_method']) ? $billData['payment_method'] : (isset($billData['method']) ? $billData['method'] : 'automatic');
+				Billrun_Factory::log("Bill with txid " . $txid . " method is " . $billData['method'], Zend_Log::DEBUG);
 				$billToReject = Billrun_Bill_Payment::getInstanceByData($billData);
+				Billrun_Factory::log("Setting and saving cpf extra fields to bill with txid " . $txid, Zend_Log::DEBUG);
 				$customFields = $this->getCustomPaymentGatewayFields();
 				$billToReject->setExtraFields($customFields, array_keys($customFields));
 				Billrun_Factory::log('Rejecting transaction ' . $billToReject->getId(), Zend_Log::INFO);
 				$rejection = $billToReject->getRejectionPayment(array('status' => 'acceptance_file'));
+				Billrun_Factory::log("Setting confirmation status to bill with txid " . $txid, Zend_Log::DEBUG);
 				$rejection->setConfirmationStatus(false);
+				Billrun_Factory::log("Saving bill with txid " . $txid, Zend_Log::DEBUG);
 				$rejection->save();
+				Billrun_Factory::log("Marking rejected bill", Zend_Log::DEBUG);
 				$billToReject->markRejected();
 				Billrun_Factory::dispatcher()->trigger('afterRejection', array($billToReject->getRawData()));
                 $this->informationArray['transactions']['rejected']++;
@@ -278,7 +319,7 @@ class Billrun_Processor_PaymentGateway_Custom extends Billrun_Processor_Updater 
 	}
 	}
 	
-    protected function getOriginalFileStamp($correlatedField) {
+        protected function getOriginalFileStamp($correlatedField) {
 		$query = array(
 			$correlatedField => $this->correlatedValue,
 		);
@@ -299,7 +340,7 @@ class Billrun_Processor_PaymentGateway_Custom extends Billrun_Processor_Updater 
 					$no_txid_counter++;
 					continue;
 				}
-				Billrun_Factory::log("Searching for bill with txid: " . $row[$this->tranIdentifierField] , Zend_Log::DEBUG);
+				Billrun_Factory::log("Searching for bill with txid: " . $txid_from_file, Zend_Log::DEBUG);
 				$bill = (static::$type != 'payments') ? Billrun_Bill_Payment::getInstanceByid($txid_from_file) : null;
 			} else if (!is_null($this->tranIdentifierFields) && (static::$type != 'payments')) {
 				Billrun_Factory::log("Searching for bills using configured query, for line number " . $row['row_number'] , Zend_Log::DEBUG);
@@ -312,7 +353,7 @@ class Billrun_Processor_PaymentGateway_Custom extends Billrun_Processor_Updater 
 						$bill = $this->take_first ? Billrun_Bill_Payment::getInstanceByData(current(Billrun_Bill_Payment::queryPayments($query))) : null;
 					} else {
 						$bill = Billrun_Bill_Payment::getInstanceByData(current(Billrun_Bill_Payment::queryPayments($query)));
-					}
+			}
 				}
 			}
 			if (is_null($bill) && static::$type != 'payments') {
@@ -320,6 +361,7 @@ class Billrun_Processor_PaymentGateway_Custom extends Billrun_Processor_Updater 
 				continue;
 			}
 			$this->billSavedFields = $this->getBillSavedFields($row, $billSavedFieldsNames);
+			Billrun_Factory::dispatcher()->trigger('beforeUpdatePayments', array($this, $row, $bill));
 			$this->updatePayments($row, $bill, $currentProcessor);
 		}
 		if ($no_txid_counter > 0) {
@@ -372,22 +414,22 @@ class Billrun_Processor_PaymentGateway_Custom extends Billrun_Processor_Updater 
 
 	protected function updateLogFile() {
 		Billrun_Factory::log("Updating log collection in 'updateLogFile' function", Zend_Log::DEBUG);
-		$current_stamp = $this->getStamp();
+            $current_stamp = $this->getStamp();
 		$log = Billrun_Factory::db()->logCollection()->setReadPreference('RP_PRIMARY');
-		if ($current_stamp instanceof Mongodloid_Entity || $current_stamp instanceof Mongodloid_Id) {
+            if ($current_stamp instanceof Mongodloid_Entity || $current_stamp instanceof Mongodloid_Id) {
 			Billrun_Factory::log("Updating log - id : " . $current_stamp, Zend_Log::DEBUG);
-			$resource = $log->findOne($current_stamp);
+                $resource = $log->findOne($current_stamp);
 			if (!empty($resource)) {
 				Billrun_Factory::log("Found relevant log object, pulling log' data", Zend_Log::DEBUG);
 			}
-			$entityData = $resource->getRawData();
-			$data = array_merge($entityData, $this->informationArray);
+                $entityData = $resource->getRawData();
+                $data = array_merge($entityData, $this->informationArray);
 			Billrun_Factory::log("Setting new information", Zend_Log::DEBUG);
-			$resource->setRawData($data);
+                $resource->setRawData($data);
 			Billrun_Factory::log("Saving updated log object", Zend_Log::DEBUG);
-			$log->save($resource);
-		}
-	}
+                $log->save($resource);
+            }
+        }
 		
 	protected function getBillSavedFieldsNames($parserDef) {
 		$savedFieldsNames = array();
@@ -468,5 +510,13 @@ class Billrun_Processor_PaymentGateway_Custom extends Billrun_Processor_Updater 
 		$query = parent::getLogFileQuery($adoptThreshold);
 		$query['pg_file_type'] = $this->fileType;
 		return $query;
+	}
+
+	public function getBillSavedFieldsData() {
+		return $this->billSavedFields;
+	}
+
+	public function setBillSavedFields($fields) {
+		$this->billSavedFields = $fields;
 	}
 }

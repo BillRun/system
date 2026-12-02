@@ -36,7 +36,7 @@ class Billrun_Cycle_Aggregation_CustomerRemote {
 		usort($billableResults, function($a, $b){ return strcmp($a['from'],$b['from']);});
 		$retResults = [];
 		$customIDFields =Billrun_Factory::config()->getConfigValue('customer.aggregator.revision_identification_fields',[]);
-		$idFields = array_merge($customIDFields, ['aid','sid','plan','play','first_name','last_name','type','email','address','services']);
+		$idFields = array_merge($customIDFields, ['aid','sid','plan','play','first_name','last_name','type','email','address','services', 'discounts']);
 		foreach($billableResults as $revision) {
 			if(!in_array($revision['aid'],$this->exclusionQuery)) {
 				$revStamp = @Billrun_Util::generateArrayStamp($revision, $idFields);
@@ -68,8 +68,22 @@ class Billrun_Cycle_Aggregation_CustomerRemote {
 					}
 				}
 				$retResults[$revStamp]['id'] = array_filter($revision, function ($key) use ($idFields) { return in_array($key, $idFields); }, ARRAY_FILTER_USE_KEY);
+				// BRCD-785: carry the customer-hierarchy fields on the account revision so the feed-backed
+				// resolver can rebuild the tree (parseToAccounts copies 'id' verbatim into the sid=0 account
+				// revision). Kept out of $idFields so the dedup stamp is unaffected; no-op for flat tenants.
+				if ($revision['type'] == 'account' && Billrun_Cycle_Hierarchy::isInUse()) {
+					foreach (array('parent_aid', 'issues_invoice', 'is_payer') as $hierarchyField) {
+						if (array_key_exists($hierarchyField, $revision)) {
+							$retResults[$revStamp]['id'][$hierarchyField] = $revision[$hierarchyField];
+						}
+					}
+				}
 				$passthroughFields = ($revision['type'] == 'account') ? $this->passthroughFields : $this->subsPassthroughFields;
 				foreach ($passthroughFields as $passthroughField) {
+					if (!is_string($passthroughField) && !is_int($passthroughField)) {
+						continue; // Skip malformed entries
+					}
+
 					if(isset($revision[$passthroughField])) {
 						$retResults[$revStamp]['passthrough'][$passthroughField] = $revision[$passthroughField];
 					}
@@ -83,8 +97,8 @@ class Billrun_Cycle_Aggregation_CustomerRemote {
 
 	}
 	
-	public function filterConfirmedAccounts($billableResults, $mongoCycle) {
-		$confirmedAids = $this->getConfirmedAids($mongoCycle);
+	public function filterConfirmedAccounts($billableResults, $mongoCycle, $aids = array()) {
+		$confirmedAids = $this->getConfirmedAids($mongoCycle, $aids);
 		return array_filter($billableResults, function($billableAccount) use($confirmedAids) {
 			return !in_array($billableAccount['aid'], $confirmedAids);
 		});

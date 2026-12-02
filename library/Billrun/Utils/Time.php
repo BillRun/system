@@ -265,7 +265,7 @@ class Billrun_Utils_Time {
 	 */
 	public static function sortTimeIntervals(&$intervals, $fromField = 'from') {
 		usort($intervals, function ($item1, $item2) use ($fromField) {
-			return $item1[$fromField] >= $item2[$fromField];
+			return $item1[$fromField] <=> $item2[$fromField];
 		});
 	}
 	
@@ -426,5 +426,19 @@ class Billrun_Utils_Time {
 		$formatedTo = date(Billrun_Base::base_dateformat,$to);
 
 		return static::getMonthsDiff($formatedFrom,$formatedTo);
+	}
+
+	public static function getServiceTime($subscriberService, $subscriberRevision, $field = 'from'){
+		$serviceTime = null;
+		if (isset($subscriberService[$field])){
+			if ($subscriberService[$field] instanceof Mongodloid_Date) {
+				$serviceTime  = Billrun_Utils_Time::getTime($subscriberService[$field]);
+			}else{
+				$serviceTime  = $subscriberService[$field]['sec'] ?? Billrun_Utils_Time::getTime($subscriberRevision[$field]);
+			}				
+		}else {
+			$serviceTime  = Billrun_Utils_Time::getTime($subscriberRevision[$field]);
+		}
+		return $serviceTime;
 	}
 }

@@ -4,53 +4,39 @@
  * OAuth 2.0 authentication handler for adding OAuth 2.0 authentication to HTTP requests
  */
 class Billrun_Http_Authentication_Oauth2 extends Billrun_Http_Authentication_Base {
-    
+    /**
+     * @var Billrun_AuthClient_Oauth2
+     */
+    protected $authClient;
+
+    public function __construct(Billrun_Http_Request $request, $params = [])
+    {
+        parent::__construct($request, $params);
+        $this->authClient = new Billrun_AuthClient_Oauth2($params);
+    }
+
     /**
      * see parent::authenticate
      */
-    public function authenticate() {
-        $accessToken = $this->getAccessToken();
-        if (!empty($accessToken)) {
-            $this->request->setHeaders('Authorization', "Bearer {$accessToken}");
-        }
-    } 
-    
-    /**
-     * Get access token needed as a header for OAuth 2.0 authentication
-     * If cache is enabled, stores it for until the end of the token's expiration
-     *
-     * @return string
-     */
-    protected function getAccessToken() {
-        $url = $this->params['access_token_url'] ?? '';
-        $data = $this->params['data'] ?? [];
-        $useCache = $this->params['cache'] ?? true;
-        
-        if ($useCache && !empty($cache = Billrun_Factory::cache())) {
-            $cacheKey = self::class . "_access_token_" . md5(serialize($url)) . "_" . md5(serialize($data));
-            $accessToken  = $cache->get($cacheKey);
-            if (!empty($accessToken)) {
-                return $accessToken;
+    public function authenticate()
+    {
+        try {
+            $tokenData = $this->authClient->fetchTokenData();
+            if (!empty($tokenData['access_token'])) {
+                $this->request->setHeaders('Authorization', "Bearer {$tokenData['access_token']}");
             }
+        } catch (Exception $e) {
+            Billrun_Factory::log("OAuth2 Auth: " . $e->getMessage(), Zend_Log::WARN);
         }
-        
-        $request = new Billrun_Http_Request($url);
-        $request->setHeaders(['Cache-Control' => 'no-store', 'Content-Type' => 'application/x-www-form-urlencoded']);
-        $request->setParameterPost($data);
-        $response = json_decode((string)$request->request(Billrun_Http_Request::POST)->getBody(), JSON_OBJECT_AS_ARRAY);
-        $accessToken = $response['access_token'] ?? '';
-
-        if (empty($accessToken)) {
-            unset($data['client_secret']);
-            Billrun_Factory::log("OAuth 2.0 - failed to generate access token. URL: {$url}, Data: " . $data, Zend_Log::ERR);
-            throw new Exception("Failed to generate access token for OAuth 2.0");
-        }
-        
-        if ($useCache && !empty($cache)) {
-            $cacheTtl = $response['expires_in'] ?? false;
-            $cache->set($cacheKey, $accessToken, null, $cacheTtl);
-        }
-        
-        return $accessToken;
     }
+
+    public function handleAuthFailure(Zend_Http_Response $response)
+    {
+        if ($response->getStatus() === 401) {
+            $this->authClient->clearCache();
+            return true;
+        }
+        return false;
+    }
+
 }

@@ -10,7 +10,7 @@
   * @package  calculator
   * @since    0.5
   */
-require_once(APPLICATION_PATH . '/vendor/simpletest/simpletest/autorun.php');
+(@include_once(APPLICATION_PATH . '/vendor/simpletest/simpletest/autorun.php')) || require_once(APPLICATION_PATH . '/vendor/simpletest/simpletest/src/autorun.php');
 //known isuss fails in 5.13 is : |---|30|--|61|---|62|---|63|---|65|---|71
  define('UNIT_TESTING', 'true');
 
@@ -27,8 +27,14 @@ require_once(APPLICATION_PATH . '/vendor/simpletest/simpletest/autorun.php');
      protected $subscribersCol;
      protected $balancesCol;
      protected $billrunCol;
+     protected $billingCyclr;
      protected $BillrunObj;
      protected $returnBillrun;
+     protected $tests;
+     protected $cases;
+     protected $test_cases_to_run;
+     protected $test_cases_to_skip;
+     protected $numOffLines;
      public $ids;
      protected $shouldRunAggregate =true;
      public $message;
@@ -60,7 +66,7 @@ require_once(APPLICATION_PATH . '/vendor/simpletest/simpletest/autorun.php');
          $this->discountsCol = Billrun_Factory::db()->discountsCollection();
          $this->subscribersCol = Billrun_Factory::db()->subscribersCollection();
          $this->balancesCol = Billrun_Factory::db()->discountsCollection();
-	     $this->billingCyclr = Billrun_Factory::db()->billing_cycleCollection();
+	 $this->billingCyclr = Billrun_Factory::db()->billing_cycleCollection();
          $this->billrunCol = Billrun_Factory::db()->billrunCollection();
          $this->construct(basename(__FILE__, '.php'), ['bills','charges', 'billing_cycle', 'billrun', 'counters', 'discounts', 'taxes']);
          $this->setColletions();
@@ -81,8 +87,8 @@ require_once(APPLICATION_PATH . '/vendor/simpletest/simpletest/autorun.php');
          Billrun_Factory::log('puchifff'.  json_encode($aggregator),Zend_Log::INFO);
         // Check if 'aggregationLogic' exists, if not,dont run the cycle 
         if (property_exists($aggregator,"aggregationLogic")) {
-            $aggregator->load();
-            $aggregator->aggregate();
+         $aggregator->load();
+         $aggregator->aggregate();
         } else {
             $this->shouldRunAggregate = false;
             $this->message .= "The cycle should not be run ";
@@ -91,7 +97,17 @@ require_once(APPLICATION_PATH . '/vendor/simpletest/simpletest/autorun.php');
      }
 
      /**
-      * 
+      * BRCD-5421 - the test runs a single cycle with no previous one - require a previous billing
+      * cycle for the upfront reconciliation, so nothing is reconciled and the cycle is charged as
+      * before (the flag is restored to its default before every test case).
+      * to be used as a test case preRun.
+      */
+     public function requirePreviousBillrunForReconcile($key, $row) {
+         Billrun_Factory::config()->setConfigValue('billrun.upfront.reconcile_requires_previous_billrun', true);
+     }
+
+     /**
+      *
       * @param $query
       * @return billrun objects by query or all if query is null
       */
@@ -109,7 +125,7 @@ require_once(APPLICATION_PATH . '/vendor/simpletest/simpletest/autorun.php');
         $this->tests =  $this->getTestCases();
         if (empty($this->test_cases_to_run)) {
             $this->tests = $this->skip_tests($this->tests, 'test.test_number');
-          }
+        }
         // execute test cases pass by tests or all if it empty
         $request = new Yaf_Request_Http;
         $this->test_cases_to_run = $request->get('tests');
@@ -123,13 +139,15 @@ require_once(APPLICATION_PATH . '/vendor/simpletest/simpletest/autorun.php');
              $this->tests =  $this->cases;
             }
         
-           foreach ($this->tests as $key => $row) {
+         foreach ($this->tests as $key => $row) {
              $this->shouldRunAggregate = true;
+             Billrun_Plans_Charge_Upfront::resetReconciliationCache();
+             Billrun_Factory::config()->setConfigValue('billrun.upfront.reconcile_requires_previous_billrun', false);
              $aid = $row['test']['aid'];
-	         $this->message .= "<span id={$row['test']['test_number']}>test number : " . $row['test']['test_number'] . '</span><br>';
-	         if (isset($row['test']['label'])) {
-	             $this->message .= '<br>test label :  ' . $row['test']['label'];
-	          }
+	     $this->message .= "<span id={$row['test']['test_number']}>test number : " . $row['test']['test_number'] . '</span><br>';
+	    if (isset($row['test']['label'])) {
+	         $this->message .= '<br>test label :  ' . $row['test']['label'];
+	      }
 			// run fenctions before the test begin 
             //  if (isset($row['preRun']) && !empty($row['preRun'])) {
             //      $preRun = $row['preRun'];
@@ -143,22 +161,22 @@ require_once(APPLICATION_PATH . '/vendor/simpletest/simpletest/autorun.php');
             //   }
 
             if (isset($row['preRun'])) {
-                $preRun = $row['preRun'];
-                if (!is_array($preRun)) {
+                 $preRun = $row['preRun'];
+                 if (!is_array($preRun)) {
                     $preRun = array($preRun);
-                }
-                foreach ($preRun as $pre) {
+                 }
+                 foreach ($preRun as $pre) {
                     if (is_string($pre)) {
                         // Invoke the function with no parameters
-                        $this->$pre($key, $row);
+                     $this->$pre($key, $row);
                     } elseif (is_array($pre) && isset($pre['function']) && isset($pre['params'])) {
                         // Extract function name and parameters
                         $function = $pre['function'];
                         $params = $pre['params'];
                         // Invoke the function with parameters
                         call_user_func_array(array($this, $function), array_merge(array($key, $row), $params));
-                    }
-                }
+                 }
+             }
             }
             
              // run aggregator
@@ -196,7 +214,7 @@ require_once(APPLICATION_PATH . '/vendor/simpletest/simpletest/autorun.php');
 			$this->message .= $this->fails;
          }
          print_r($this->message);
-         $this->restoreColletions();
+        $this->restoreColletions();
      }
 
      /**
@@ -226,7 +244,7 @@ require_once(APPLICATION_PATH . '/vendor/simpletest/simpletest/autorun.php');
          $aid = $row['expected']['billrun']['aid'];
          $retun_billrun_key = isset($returnBillrun['billrun_key']) ? $returnBillrun['billrun_key'] : false;
          $retun_aid = isset($returnBillrun['aid']) ? $returnBillrun['aid'] : false;
-         $jiraLink = isset($row['jiraLink']) ? (array) $row['jiraLink'] : '';
+         $jiraLink = isset($row['jiraLink']) ? (array) $row['jiraLink'] : array();
          foreach ($jiraLink as $link) {
 			$this->message .= '<br><a target="_blank" href=' . "'" . $link . "'>issus in jira :" . $link . "</a>";
          }
@@ -267,8 +285,8 @@ require_once(APPLICATION_PATH . '/vendor/simpletest/simpletest/autorun.php');
                $this->message .= "</br> shouldRunAggregate" . $this->fail;
            }
         }
-       return $passed;
-   }
+		return $passed;
+	}
 	public function checkInvoiceId($key, $returnBillrun, $row) {
 		$passed = TRUE;
 		$invoice_id = $row['expected']['billrun']['invoice_id'] ? $row['expected']['billrun']['invoice_id'] : null;
@@ -293,6 +311,27 @@ require_once(APPLICATION_PATH . '/vendor/simpletest/simpletest/autorun.php');
          return $passed;
      }
 
+      public function getBillrunSubs($key, $returnBillrun, $row) {
+            
+            $billrun_key = $row['expected']['billrun']['billrun_key'];
+            $aid = $row['expected']['billrun']['aid'];
+            $query = array('key' => $billrun_key, 'aid' => $aid);
+            $billrun_subsCollection = Billrun_Factory::db()->billrun_subsCollection();
+            $billrun_subs = $billrun_subsCollection->query($query)->cursor();
+            return $billrun_subs;
+      }
+
+      /**
+       * billrun subs as raw arrays (subs are saved to billrun_subs, not inside the billrun object)
+       */
+      public function getBillrunSubsArray($key, $returnBillrun, $row) {
+            $subs = array();
+            foreach ($this->getBillrunSubs($key, $returnBillrun, $row) as $sub) {
+                $subs[] = $sub->getRawData();
+            }
+            return $subs;
+      }
+
      /**
       * check if all subscribers was calculeted
       * @param int $key number of the test case
@@ -301,8 +340,10 @@ require_once(APPLICATION_PATH . '/vendor/simpletest/simpletest/autorun.php');
       * @return boolean true if the test is pass and false if the tast is fail
       */
      public function sumSids($key, $returnBillrun, $row) {
-         $this->message .= "<b> sum sid's :</b> <br>";
-         if (count($row['test']['sid']) == count($returnBillrun['subs']) - 1) {
+        $this->message .= "<b> sum sid's :</b> <br>";
+        $subscount  = count($this->getBillrunSubs($key, $returnBillrun, $row));
+        $sids = isset($row['test']['sid']) ? (array) $row['test']['sid'] : array();
+         if (count($sids) == $subscount - 1) {
              $this->message .= "subs equle to sum of sid's" . $this->pass;
              return true;
          } else {
@@ -339,6 +380,17 @@ require_once(APPLICATION_PATH . '/vendor/simpletest/simpletest/autorun.php');
              }
              $this->message .= "Percentage of tax :$vat %<br>";
          }
+         $subsFieldsPaths = (isset($row['expected']['billrun']['subs']) && is_array($row['expected']['billrun']['subs'])) ? $row['expected']['billrun']['subs'] : array();
+        $billrunSubs = !empty($subsFieldsPaths) ? $this->getBillrunSubsArray($key, $returnBillrun, $row) : array();
+        foreach($subsFieldsPaths as $path => $expectedValue){
+            $result = Billrun_Util::getIn($billrunSubs, $path, '');
+            if (Billrun_Util::isEqual($result, $expectedValue, 0.00001)) {
+                $this->message .= "subs $path is : " . $result . $this->pass;
+            } else {
+                $this->message .= "expected subs $path is : {$expectedValue} <b>result is </b>:  {$result}" . $this->fail;
+                $passed = FALSE; /* Percentage of tax */
+            }
+        }
          return $passed;
      }
 
@@ -408,7 +460,7 @@ require_once(APPLICATION_PATH . '/vendor/simpletest/simpletest/autorun.php');
      public function lineExists($key, $returnBillrun, $row) {
          $passed = true;
          $this->message .= "<b> create lines: </b> <br>";
-         $types = $row['expected']['line']['types'];
+         $types = isset($row['expected']['line']['types']) && is_array($row['expected']['line']['types']) ? $row['expected']['line']['types'] : array();
          $lines = $this->getLines($row);
          $returnTypes = [];
          foreach ($lines as $line) {
@@ -441,9 +493,9 @@ require_once(APPLICATION_PATH . '/vendor/simpletest/simpletest/autorun.php');
       * @param array $row current test case
       * @return boolean return pass if the billrun was not created
       */
-     public function billrunNotCreated($key, $returnBillrun = null, $row) {
+     public function billrunNotCreated($key, $returnBillrun, $row) {
          $passed = true;
-         $this->lineExists($key, $returnBillrun = null, $row);
+         $this->lineExists($key, $returnBillrun, $row);
          if ($this->numOffLines > 0) {
              $passed = false;
              $this->message .= "lines was created for account {$row['test']['aid']} But they should not have been formed" . $this->fail;
@@ -512,7 +564,7 @@ require_once(APPLICATION_PATH . '/vendor/simpletest/simpletest/autorun.php');
          $passed = true;
          $this->message .= "<b> price per sid :</b> <br>";
          $invalidSubs = array();
-         foreach ($returnBillrun['subs'] as $sub) {
+         foreach ($this->getBillrunSubsArray($key, $returnBillrun, $row) as $sub) {
              if (!Billrun_Util::isEqual($sub['totals']['after_vat'], $row['expected']['billrun']['after_vat'][$sub['sid']], 0.000001)) {
                  $passed = false;
                  $this->message .= "sid {$sub['sid']} has worng price ,<b>result</b> : {$sub['totals']['after_vat']} <b>expected</b> :{$row['expected']['billrun']['after_vat'][$sub['sid']]} " . $this->fail;
@@ -606,7 +658,7 @@ require_once(APPLICATION_PATH . '/vendor/simpletest/simpletest/autorun.php');
          $aid = $row['test']['fake_aid'];
          $stamp = $row['test']['fake_stamp'];
          $query = array('aid' => $aid, "billrun_key" => $stamp);
-         $billrun = $this->getBillruns($query)->count();
+         $sumBillruns = $this->getBillruns($query)->count();
          if ($sumBillruns > 0) {
              $this->assertTrue(false);
              $this->message .= '<b style="color:red;">aggregate run full cycle</b>' . $this->fail;
@@ -827,8 +879,9 @@ public function passthrough($key, $returnBillrun, $row) {
          $passed = true;
          $this->message .= "<br><b> plan field  :</b> <br>";
          $sids = (array) $row['test']['sid'];
+         $billrunSubs = $this->getBillrunSubsArray($key, $returnBillrun, $row);
          foreach ($sids as $sid) {
-             foreach ($returnBillrun['subs'] as $sub) {
+             foreach ($billrunSubs as $sub) {
                  if ($sid == $sub['sid']) {
                      if (!array_key_exists('plan', $sub)) {
                          $this->message .= "plan field does NOT exist in billrun object" . $this->fail;
@@ -930,7 +983,7 @@ public function passthrough($key, $returnBillrun, $row) {
     {
 		Billrun_Factory::config()->addConfig(APPLICATION_PATH . '/library/Tests/conf/allow_premature_run.ini');
         $this->loadConfig();
-    }
+}
     public function notallowPremature($param){
 		Billrun_Factory::config()->addConfig(APPLICATION_PATH . '/library/Tests/conf/not_allow_premature_run.ini');
         $this->loadConfig();
@@ -1008,7 +1061,7 @@ public function passthrough($key, $returnBillrun, $row) {
 		$billruns = $this->getBillruns();
 		$billruns_ = [];
 		$aid_and_days = $row['expected']['accounts'];
-        
+
         if($row['test']['test_number']==763439){
             $a=1;
         };
@@ -1017,7 +1070,6 @@ public function passthrough($key, $returnBillrun, $row) {
 		}
 
 		foreach ($billruns_ as $bill) {
-			
 					if ($bill['invoicing_day'] == $aid_and_days[$bill['aid']]) {
 						$this->message .= "billrun  invoicing_day for aid $aid is correct ,day : {$aid_and_days[$bill['aid']]}" . $this->pass;
 					} else {
@@ -1045,6 +1097,7 @@ public function passthrough($key, $returnBillrun, $row) {
 
     public function checkPerLine($key, $returnBillrun, $row){
         $this->message .="<b>checkPerLine</b></br>";
+        $passed = true;
         foreach ($row['expected']['lines'] as $line) {
             $lines = [];
             $cursor = Billrun_Factory::db()->linesCollection()->query($line['query'])->cursor()->limit(100000);
@@ -1055,16 +1108,29 @@ public function passthrough($key, $returnBillrun, $row) {
             if (is_null($lines) || empty($lines)) {
                 $this->message .= "no create line for this query : " . json_encode($line['query']) . $this->fail;
                 $this->assertTrue(0);
+                $passed = false;
             }
-            if (!is_null($lines) && !empty($lines) && $lines[0]['aprice'] != $line['aprice']) {
-                $this->message .= "expected aprice is : " . $line['aprice'] . "actually aprice is: " . $lines[0]['aprice'] . $this->fail;
-                $this->assertTrue(0);
+            $supportTypes = ['aprice', 'final_charge'];
+            foreach($supportTypes as $type){
+                $expectedValue = Billrun_Util::getIn( $line,$type,null);
+                if (!isset($expectedValue)){
+                    continue;
             }
-            if (!is_null($lines) && !empty($lines) && $lines[0]['aprice'] == $line['aprice']) {
-                $this->message .= "expected aprice is : " . $line['aprice'] . $this->pass;
+                $actualValue =  Billrun_Util::getIn($lines[0],$type,null);
+                if(!is_null($lines) && !empty($lines)){
+                    if(Billrun_Util::isEqual($actualValue, $expectedValue, 0.00001)){
+                        $this->message .= "expected $type is : " . $expectedValue . $this->pass;
                 $this->assertTrue(1);
+                        $passed = true;
+                    }else{
+                        $this->message .= "expected $type is : " . $expectedValue . " actually $type is: " . $actualValue . $this->fail;
+                        $this->assertTrue(0);
+                        $passed = false;
             }
         }
+            }   
+        }
+        return $passed;
     }
 }
 
