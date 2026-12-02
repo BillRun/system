@@ -293,7 +293,117 @@ class CancelTransactionsRequestFileTest extends \Codeception\Test\Unit
 		}
 	}
 
+	// ─── Batch (BRCD-5456) ────────────────────────────────────────────────────
+
+	/**
+	 * Cancelling one file of a batch cancels only the payments of this file:
+	 * the other file of the batch (its log record and its payments) and the
+	 * batch log itself stay as they were.
+	 */
+	public function testCancelOneFileOfBatchLeavesOtherFilesUntouched() {
+		$batchStamp = 'cancel_test_batch_' . uniqid();
+		$otherFileStamp = 'cancel_test_other_' . uniqid();
+		$this->insertBatchLogEntry($batchStamp);
+		$this->insertLogEntry('cancellation_in_progress', ['batch_id' => $batchStamp]);
+		$this->insertLogEntry(null, ['stamp' => $otherFileStamp, 'batch_id' => $batchStamp, 'file_name' => 'other_' . $this->fileName]);
+		$cancelledTxid = $this->insertPaymentBill(['batch_id' => $batchStamp]);
+		$otherTxid = $this->insertPaymentBill(['batch_id' => $batchStamp, 'log_stamp' => $otherFileStamp]);
+
+		$this->runCancelCommand();
+		$this->cli->seeInShellOutput('Cancellation worker finished');
+
+		// the requested file and its payment are cancelled
+		$this->tester->seeInCollection('log', [
+			'stamp'                        => $this->logStamp,
+			'cancellation_status'          => 'cancelled',
+			'cancellation_cancelled_count' => 1,
+		]);
+		$this->tester->seeInCollection('bills', ['txid' => $cancelledTxid, 'cancelled' => true]);
+		$this->tester->seeInCollection('bills', ['cancel' => $cancelledTxid]);
+
+		// the other file of the batch is not touched
+		$this->tester->seeInCollection('log', [
+			'stamp'               => $otherFileStamp,
+			'batch_id'            => $batchStamp,
+			'cancellation_status' => ['$exists' => false],
+		]);
+		$this->tester->seeInCollection('bills', [
+			'txid'      => $otherTxid,
+			'log_stamp' => $otherFileStamp,
+			'cancelled' => ['$ne' => true],
+		]);
+		$this->tester->dontSeeInCollection('bills', ['cancel' => $otherTxid]);
+
+		// the batch log keeps the totals of the run and gets no cancellation status
+		$this->tester->seeInCollection('log', [
+			'stamp'               => $batchStamp,
+			'is_batch_log'        => true,
+			'files_count'         => 2,
+			'transactions'        => 2,
+			'total_amount'        => 200,
+			'cancellation_status' => ['$exists' => false],
+		]);
+	}
+
+	/**
+	 * A batch log is not a file: cancelling it is refused - by the API validation
+	 * and by the worker - and none of the payments of its files is cancelled.
+	 */
+	public function testCancelOnBatchLogIsRefused() {
+		$batchStamp = 'cancel_test_batch_' . uniqid();
+		$this->insertBatchLogEntry($batchStamp);
+		$this->insertLogEntry(null, ['batch_id' => $batchStamp]);
+		$txid = $this->insertPaymentBill(['batch_id' => $batchStamp]);
+		$expectedError = Billrun_Generator_PaymentGateway_Custom_TransactionsRequest::getBatchLogNotAllowedMessage($batchStamp);
+
+		// the API validation, before the request is dispatched
+		try {
+			Billrun_Canceller_TransactionsRequestFile::validateCancellationRequest($batchStamp, 'TestGateway');
+			$this->fail('cancel request on a batch log: no exception');
+		} catch (Exception $ex) {
+			$this->assertStringContainsString($expectedError, $ex->getMessage());
+		}
+
+		// the worker itself
+		$this->runCancelCommand($batchStamp);
+		$this->cli->seeInShellOutput('Cancellation failed');
+		$this->cli->seeInShellOutput($expectedError);
+
+		$this->tester->seeInCollection('log', [
+			'stamp'               => $batchStamp,
+			'is_batch_log'        => true,
+			'cancellation_status' => ['$exists' => false],
+		]);
+		$this->tester->seeInCollection('log', [
+			'stamp'               => $this->logStamp,
+			'cancellation_status' => ['$exists' => false],
+		]);
+		$this->tester->seeInCollection('bills', ['txid' => $txid, 'cancelled' => ['$ne' => true]]);
+		$this->tester->dontSeeInCollection('bills', ['cancel' => $txid]);
+	}
+
 	// ─── Helpers ─────────────────────────────────────────────────────────────
+
+	/**
+	 * The batch/parent log of a run that was split to 2 files (BRCD-5456): flagged
+	 * is_batch_log, its stamp is the batch_id of its files and bills, and it is
+	 * not a file itself (no file name).
+	 */
+	protected function insertBatchLogEntry($batchStamp) {
+		$this->tester->haveInCollection('log', [
+			'stamp'              => $batchStamp,
+			'source'             => 'custom_payment_files',
+			'type'               => 'custom_payment_gateway',
+			'payments_file_type' => 'transactions_request',
+			'payment_gateway'    => 'TestGateway',
+			'affects_bills'      => true,
+			'is_batch_log'       => true,
+			'files_count'        => 2,
+			'transactions'       => 2,
+			'total_amount'       => 200,
+			'process_time'       => Mongodloid_TypeConverter::fromMongodloid(new Mongodloid_Date()),
+		]);
+	}
 
 	protected function insertLogEntry($fileStatus, array $extra = []) {
 		$entry = array_merge([

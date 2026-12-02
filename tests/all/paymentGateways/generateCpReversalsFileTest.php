@@ -529,6 +529,154 @@ class generateCpReversalsFileTest extends \Codeception\Test\Unit
     }
 
     /**
+     * BRCD-5456 - a batch log is not a file: reversals requested with the stamp of a
+     * batch (a transactions_request run that was split on max_records) are refused and
+     * nothing is reversed. Reversals work per file - reversing one file of the batch
+     * leaves the payment of the other file as it was.
+     */
+    public function testReversalsOnBatchLogStampIsRefused() {
+        // transactions_request max_records = 1 with 2 debts => 2 files + their batch log
+        $this->overrideTestGatewayGenerators(['max_records' => 1]);
+        $this->setRelevantData();
+        $second = $this->seedAdditionalAccountWithBill();
+        $this->sendGenerateRequestFileApi();
+        $batchLogs = $this->getCpfLogs(['is_batch_log' => true]);
+        $this->assertCount(1, $batchLogs, 'the request run was expected to split to a batch');
+        $batchStamp = current($batchLogs)['stamp'];
+        $this->assertCount(2, $this->getCpfLogs(['batch_id' => $batchStamp]));
+        // confirm the payments of both files, so they are reversible
+        Billrun_Factory::db()->billsCollection()->update(
+            ['batch_id' => $batchStamp],
+            ['$set' => ['waiting_for_confirmation' => false, 'confirmation_time' => new Mongodloid_Date()]],
+            ['multiple' => true]
+        );
+
+        $this->sendGenerateReversalsCommand($batchStamp);
+        $this->cli->seeInShellOutput(Billrun_Generator_PaymentGateway_Custom_TransactionsRequest::getBatchLogNotAllowedMessage($batchStamp));
+        $this->tester->verifyCollectionCount('bills', 0, ['cancelled' => true]);
+        $this->tester->verifyCollectionCount('bills', 0, ['cancel' => ['$exists' => true]]);
+
+        // per file it works, and only on the requested file
+        $this->captureGeneratedLogStamp();
+        $this->sendGenerateReversalsCommand($this->generated_log_stamp);
+        $this->tester->verifyCollectionRecord('bills', [
+            'aid' => $this->tested_account['aid'],
+            'log_stamp' => $this->generated_log_stamp,
+            'batch_id' => $batchStamp,
+            'cancelled' => true,
+        ]);
+        $this->tester->verifyCollectionRecord('bills', [
+            'aid' => $second['account']['aid'],
+            'dir' => 'fc',
+            'log_stamp' => ['$ne' => $this->generated_log_stamp],
+            'batch_id' => $batchStamp,
+            'cancelled' => ['$ne' => true],
+        ]);
+        $this->tester->verifyCollectionCount('bills', 1, ['cancel' => ['$exists' => true]]);
+    }
+
+    /**
+     * BRCD-5456 - the reversals file type splits on its own max_records as well: the run
+     * continues to a new reversals file until every reversible payment is reversed. The
+     * reversals files get their own batch log, every cancellation carries the batch_id
+     * next to the log_stamp of its own file, and every payment is reversed exactly once.
+     *
+     * reversals max_records = 1 with 3 confirmed payments (of one request file) => 3 reversals files.
+     */
+    public function testReversalsBatchSplitsOnMaxRecords() {
+        $this->overrideTestGatewayGenerators([], ['max_records' => 1]);
+        $this->setRelevantData();
+        $second = $this->seedAdditionalAccountWithBill(20);
+        $third = $this->seedAdditionalAccountWithBill(30);
+        $this->sendGenerateRequestFileApi();
+        $this->captureGeneratedLogStamp();
+        $this->confirmGeneratedBills();
+        $this->assertCount(0, $this->getCpfLogs(['is_batch_log' => true]), 'the request run itself is a single file');
+        $originalTxids = [
+            $this->getRequestBillTxid(),
+            $this->getRequestBillTxid($second['account']['aid']),
+            $this->getRequestBillTxid($third['account']['aid']),
+        ];
+
+        $this->sendGenerateReversalsCommand($this->generated_log_stamp);
+
+        $batchLogs = $this->getCpfLogs(['is_batch_log' => true]);
+        $this->assertCount(1, $batchLogs, 'expected exactly one batch log, of the reversals run');
+        $batchLog = current($batchLogs);
+        $this->assertSame('reversals', $batchLog['payments_file_type']);
+        $this->assertEquals(3, $batchLog['files_count']);
+        $this->assertEquals(3, $batchLog['transactions']);
+        $fileLogs = $this->getCpfLogs(['batch_id' => $batchLog['stamp']]);
+        $this->assertCount(3, $fileLogs, 'every reversals file of the batch must have its own log record');
+        $this->assertCount(3, array_unique(array_column($fileLogs, 'file_name')), 'every reversals file must have its own file name');
+        foreach ($fileLogs as $fileLog) {
+            $this->assertSame('reversals', $fileLog['payments_file_type']);
+            $this->assertEquals(1, $fileLog['transactions']);
+        }
+
+        $cancellationLogStamps = [];
+        foreach ($originalTxids as $originalTxid) {
+            $this->tester->verifyCollectionRecord('bills', [
+                'txid' => $originalTxid,
+                'cancel' => ['$exists' => false],
+                'cancelled' => true,
+            ]);
+            $cancellations = [];
+            foreach (Billrun_Factory::db()->billsCollection()->query(['cancel' => $originalTxid])->cursor() as $cancellation) {
+                $cancellations[] = $cancellation->getRawData();
+            }
+            $this->assertCount(1, $cancellations, 'payment ' . $originalTxid . ' must be reversed exactly once');
+            $this->assertSame($batchLog['stamp'], $cancellations[0]['batch_id'], 'the cancellation must carry the batch_id of the reversals run');
+            $this->assertContains($cancellations[0]['log_stamp'], array_column($fileLogs, 'stamp'), 'the cancellation must point to its own reversals file');
+            $cancellationLogStamps[] = $cancellations[0]['log_stamp'];
+        }
+        $this->assertCount(3, array_unique($cancellationLogStamps), 'one cancellation in every reversals file');
+    }
+
+    /**
+     * Generate the request file through the API the UI uses
+     * (custompaymentgateway/generateTransactionsRequestFile). The API starts the
+     * generation in the background - the helper waits for it to finish.
+     */
+    protected function sendGenerateRequestFileApi() {
+        return $this->tester->sendGenerateRequestFileApi(self::TEST_GATEWAY, self::TEST_REQUEST_FILE_TYPE);
+    }
+
+    /**
+     * Change generator settings (e.g. max_records) of the test gateway that
+     * _before inserted, for the transactions_request and / or the reversals file type.
+     */
+    protected function overrideTestGatewayGenerators(array $requestGeneratorOverrides, array $reversalsGeneratorOverrides = []) {
+        $test_conf = $this->getSampleConfiguration();
+        $test_conf['transactions_request'][0]['generator'] = array_merge($test_conf['transactions_request'][0]['generator'], $requestGeneratorOverrides);
+        $test_conf['reversals'][0]['generator'] = array_merge($test_conf['reversals'][0]['generator'], $reversalsGeneratorOverrides);
+        Billrun_Config::getInstance()->loadDbConfig();
+        // a fresh model: the one _before used still holds the config it read before it inserted the gateway
+        $configModel = new ConfigModel();
+        $current_conf = $configModel->getConfig();
+        foreach ($current_conf['payment_gateways'] as $idx => $pg) {
+            if (isset($pg['name']) && $pg['name'] === self::TEST_GATEWAY) {
+                $current_conf['payment_gateways'][$idx] = $test_conf;
+            }
+        }
+        $configModel->setConfig($current_conf);
+        Billrun_Config::getInstance()->loadDbConfig();
+        $this->tester->resetBillrunInstances();
+    }
+
+    /**
+     * The custom_payment_files log records matching $query, as raw arrays.
+     */
+    protected function getCpfLogs(array $query) {
+        $query['source'] = 'custom_payment_files';
+        $logs = [];
+        foreach (Billrun_Factory::db()->logCollection()->query($query)->cursor() as $log) {
+            $logs[] = $log->getRawData();
+        }
+        return $logs;
+    }
+
+    /**
      * Aids of the reversible bills under the generated log_stamp, in the same natural
      * (unsorted) order the reversals generator will process them.
      */

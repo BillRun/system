@@ -770,6 +770,95 @@ class BillRunAPI extends \Codeception\Module{
         return json_decode($rest->grabResponse(), true);
     }
 
+    /**
+     * /custompaymentgateway/generateTransactionsRequestFile - generate a custom
+     * payment gateway transactions request file the way the UI does.
+     *
+     * The API only validates the request and forks the generate CLI command in
+     * the background - it answers before the file exists. So after a successful
+     * request the helper waits until the forked process is over, and the caller
+     * can check the result right away.
+     *
+     * The request is sent as a logged in user, like the UI does: the API stamps
+     * the user as the file's created_by, and a request without a logged in user
+     * (the OAuth token alone) is refused with "Input validation didn't pass for
+     * custom params - created_by".
+     *
+     * @param string $gateway the payment gateway name
+     * @param string $fileType the transactions_request file type
+     * @param string|null $payMode one_payment / multiple_payments
+     * @param array $parameters the request's "parameters" (e.g. ['aids' => [1, 2]])
+     * @return array the decoded API response
+     */
+    public function sendGenerateRequestFileApi($gateway, $fileType, $payMode = null, array $parameters = [])
+    {
+        $this->loginAsAppUser();
+        $request = ['payment_gateway' => $gateway, 'file_type' => $fileType];
+        if (!is_null($payMode)) {
+            $request['pay_mode'] = $payMode;
+        }
+        if (!empty($parameters)) {
+            $request['parameters'] = $parameters;
+        }
+        $response = $this->sendApiRequest('/custompaymentgateway/generateTransactionsRequestFile', $request);
+        $this->assertEquals(1, $response['status'] ?? null, 'generateTransactionsRequestFile API failed: ' . json_encode($response));
+        $this->waitForForkedCli(['--generate', '--type transactions_request', 'payment_gateway=' . $gateway, 'file_type=' . $fileType]);
+        return $response;
+    }
+
+    /**
+     * Log in as the application (UI) user of the tests - APP_USER / APP_PASSWORD
+     * of tests/.env. The REST module keeps the session cookie, so the following
+     * API requests of the test run as this logged in user.
+     */
+    protected function loginAsAppUser()
+    {
+        /** @var REST $rest */
+        $rest = $this->getModule('REST');
+        $response = json_decode($rest->sendPOST('/api/auth', [
+            'action' => 'login',
+            'username' => $_ENV['APP_USER'],
+            'password' => $_ENV['APP_PASSWORD'],
+        ]), true);
+        $this->assertEquals(1, $response['status'] ?? null, 'login of the application user (APP_USER of tests/.env) failed');
+    }
+
+    /**
+     * Wait until the CLI command an API forked in the background
+     * (Billrun_Util::forkProcessCli) is over: no live process whose command line
+     * holds all the given parts. The tests run in the container of the web
+     * server's PHP, so the forked process is visible in /proc.
+     *
+     * The shell quotes are ignored - the forking shell still holds the argument
+     * values quoted, the forked PHP process holds them plain - so there is no
+     * moment between the fork and the PHP process start when nothing matches.
+     *
+     * @param array $commandParts strings that all appear in the forked command line
+     * @param int $timeoutSeconds fail the test when the process is still alive after it
+     */
+    protected function waitForForkedCli(array $commandParts, $timeoutSeconds = 120)
+    {
+        $deadline = microtime(true) + $timeoutSeconds;
+        do {
+            $alive = false;
+            foreach (glob('/proc/[0-9]*/cmdline') as $cmdlineFile) {
+                $commandLine = str_replace(["\0", "'", '"'], [' ', '', ''], (string) @file_get_contents($cmdlineFile));
+                foreach ($commandParts as $part) {
+                    if (strpos($commandLine, $part) === false) {
+                        continue 2;
+                    }
+                }
+                $alive = true;
+                break;
+            }
+            if (!$alive) {
+                return;
+            }
+            usleep(50000);
+        } while (microtime(true) < $deadline);
+        $this->fail('The forked CLI command (' . implode(' ', $commandParts) . ') did not finish in ' . $timeoutSeconds . ' seconds');
+    }
+
     /** /api/pay — one offline payment (cash/cheque/credit/write_off). */
     public function payOffline($aid, $amount, $dir = 'fc', $method = 'cash', array $paymentFields = [])
     {
