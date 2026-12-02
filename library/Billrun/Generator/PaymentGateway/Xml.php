@@ -29,13 +29,22 @@ class Billrun_Generator_PaymentGateway_Xml {
     protected $repeatedTags;
     protected $encoding = 'utf-8';
     protected $transactionsCounter = 0;
+    protected $xsd_file_name;
+    protected $gateway_name;
+    protected $cpf_type;
+    protected $file_type;
+    protected $xsd_validation_errors = array();
 
-    
+
     public function __construct($options) {
         $this->validateOptions($options['configByType']);
         $this->name_space = isset($options['configByType']['generator']['name_space']) ? $options['configByType']['generator']['name_space'] : $this->name_space;
         $this->root_NS = isset($options['configByType']['generator']['root_attribute']) ? $options['configByType']['generator']['root_attribute'] : $this->root_NS;
         $this->encoding = isset($options['configByType']['generator']['encoding']) ? $options['configByType']['generator']['encoding'] : $this->encoding;
+        $this->xsd_file_name = isset($options['configByType']['generator']['xsd_file']) ? $options['configByType']['generator']['xsd_file'] : null;
+        $this->gateway_name = isset($options['gateway_name']) ? $options['gateway_name'] : null;
+        $this->cpf_type = isset($options['cpf_type']) ? $options['cpf_type'] : null;
+        $this->file_type = isset($options['file_type']) ? $options['file_type'] : null;
         if (isset($options['local_dir'])) {
             $this->local_dir = $options['local_dir'];
         }
@@ -210,6 +219,44 @@ class Billrun_Generator_PaymentGateway_Xml {
         }
         $doc->encoding = $this->encoding;
         $doc->save($this->file_path);
+        $this->validateAgainstXsd($doc);
+    }
+
+    /**
+     * Validate the generated XML against the configured XSD, if any.
+     *
+     * The XSD file name comes from generator.xsd_file in config and is resolved under
+     * conf/PaymentGateways/{gateway_name}/{cpf_type}/{file_type}/xsd/.
+     * Any validation errors are accumulated in $this->xsd_validation_errors and exposed via
+     * getXSDValidationErrors() so the calling generator can write them to the log file.
+     */
+    protected function validateAgainstXsd(DOMDocument $doc) {
+        if (empty($this->xsd_file_name) || empty($this->gateway_name) || empty($this->cpf_type) || empty($this->file_type)) {
+            return;
+        }
+        $xsdDir = APPLICATION_PATH
+            . DIRECTORY_SEPARATOR . 'conf'
+            . DIRECTORY_SEPARATOR . 'PaymentGateways'
+            . DIRECTORY_SEPARATOR . $this->gateway_name
+            . DIRECTORY_SEPARATOR . $this->cpf_type
+            . DIRECTORY_SEPARATOR . $this->file_type
+            . DIRECTORY_SEPARATOR . 'xsd';
+        $xsdPath = $xsdDir . DIRECTORY_SEPARATOR . $this->xsd_file_name;
+        if (!is_file($xsdPath)) {
+            $this->xsd_validation_errors[] = 'XSD file not found at ' . $xsdPath . ' - skipping validation';
+            return;
+        }
+        libxml_use_internal_errors(true);
+        if (!$doc->schemaValidate($xsdPath)) {
+            foreach (libxml_get_errors() as $error) {
+                $this->xsd_validation_errors[] = 'XSD validation: line ' . $error->line . ' - ' . trim($error->message);
+            }
+            libxml_clear_errors();
+        }
+    }
+
+    public function getXSDValidationErrors() {
+        return $this->xsd_validation_errors;
     }
 
     /**
