@@ -409,7 +409,7 @@ class BalanceEventCondition extends Component {
               </>
             )}
 
-            <Col sm={4} as={ControlLabel}> Groups Included:<Help contents={EventDescription.groups_included} /></Col>
+            <Col sm={4} as={ControlLabel}><Help contents={EventDescription.groups_included} /> Groups Included:</Col>
             <Col sm={8} className="form-inner-edit-row pr0">
               <Field
                 fieldType="select"
