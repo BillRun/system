@@ -800,9 +800,20 @@ class BillRunAPI extends \Codeception\Module{
         if (!empty($parameters)) {
             $request['parameters'] = $parameters;
         }
+        // the generator saves its file log record as soon as it is built - a new
+        // record is the proof that the forked process is up and running
+        $countFileLogs = function () {
+            return \Billrun_Factory::db()->logCollection()->query(['source' => 'custom_payment_files'])->cursor()->count();
+        };
+        $fileLogsBefore = $countFileLogs();
         $response = $this->sendApiRequest('/custompaymentgateway/generateTransactionsRequestFile', $request);
         $this->assertEquals(1, $response['status'] ?? null, 'generateTransactionsRequestFile API failed: ' . json_encode($response));
-        $this->waitForForkedCli(['--generate', '--type transactions_request', 'payment_gateway=' . $gateway, 'file_type=' . $fileType]);
+        $this->waitForForkedCli(
+            ['--generate', '--type transactions_request', 'payment_gateway=' . $gateway, 'file_type=' . $fileType],
+            function () use ($countFileLogs, $fileLogsBefore) {
+                return $countFileLogs() > $fileLogsBefore;
+            }
+        );
         return $response;
     }
 
@@ -825,20 +836,34 @@ class BillRunAPI extends \Codeception\Module{
 
     /**
      * Wait until the CLI command an API forked in the background
-     * (Billrun_Util::forkProcessCli) is over: no live process whose command line
-     * holds all the given parts. The tests run in the container of the web
-     * server's PHP, so the forked process is visible in /proc.
+     * (Billrun_Util::forkProcessCli) is over. Two steps:
      *
-     * The shell quotes are ignored - the forking shell still holds the argument
-     * values quoted, the forked PHP process holds them plain - so there is no
-     * moment between the fork and the PHP process start when nothing matches.
+     * 1. wait until the command has started - $hasStarted reports a trace the
+     *    command leaves as soon as it runs (e.g. a new DB record).
+     *    The process list alone cannot tell "not started yet" from "already
+     *    over": right after the API answers, the forked process is still being
+     *    replaced (shell -> nohup -> php) and has moments with no readable
+     *    command line - a check at such a moment sees no process and would
+     *    not wait at all.
+     * 2. wait until no live process holds all the given parts in its command
+     *    line. The tests run in the container of the web server's PHP, so the
+     *    forked process is visible in /proc. Once the command has started its
+     *    command line does not change any more, so this check is reliable.
      *
      * @param array $commandParts strings that all appear in the forked command line
-     * @param int $timeoutSeconds fail the test when the process is still alive after it
+     * @param callable $hasStarted returns true once the forked command left its first trace
+     * @param int $timeoutSeconds fail the test when the command did not start / is still alive after it
      */
-    protected function waitForForkedCli(array $commandParts, $timeoutSeconds = 120)
+    protected function waitForForkedCli(array $commandParts, callable $hasStarted, $timeoutSeconds = 120)
     {
+        $command = implode(' ', $commandParts);
         $deadline = microtime(true) + $timeoutSeconds;
+        while (!$hasStarted()) {
+            if (microtime(true) >= $deadline) {
+                $this->fail('The forked CLI command (' . $command . ') did not start in ' . $timeoutSeconds . ' seconds');
+            }
+            usleep(20000);
+        }
         do {
             $alive = false;
             foreach (glob('/proc/[0-9]*/cmdline') as $cmdlineFile) {
@@ -854,9 +879,9 @@ class BillRunAPI extends \Codeception\Module{
             if (!$alive) {
                 return;
             }
-            usleep(50000);
+            usleep(20000);
         } while (microtime(true) < $deadline);
-        $this->fail('The forked CLI command (' . implode(' ', $commandParts) . ') did not finish in ' . $timeoutSeconds . ' seconds');
+        $this->fail('The forked CLI command (' . $command . ') did not finish in ' . $timeoutSeconds . ' seconds');
     }
 
     /** /api/pay — one offline payment (cash/cheque/credit/write_off). */

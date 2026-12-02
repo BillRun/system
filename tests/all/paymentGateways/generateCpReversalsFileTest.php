@@ -590,6 +590,7 @@ class generateCpReversalsFileTest extends \Codeception\Test\Unit
         $third = $this->seedAdditionalAccountWithBill(30);
         $this->sendGenerateRequestFileApi();
         $this->captureGeneratedLogStamp();
+        $this->assertNotEmpty($this->generated_log_stamp, 'the request file was not generated');
         $this->confirmGeneratedBills();
         $this->assertCount(0, $this->getCpfLogs(['is_batch_log' => true]), 'the request run itself is a single file');
         $originalTxids = [
