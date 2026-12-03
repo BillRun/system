@@ -85,6 +85,7 @@ class EntityList extends Component {
     listActions: PropTypes.arrayOf(PropTypes.object),
     refreshString: PropTypes.string,
     actions: PropTypes.arrayOf(PropTypes.object),
+    showPanelHeader: PropTypes.bool,
   }
 
   static defaultProps = {
@@ -100,6 +101,7 @@ class EntityList extends Component {
     inProgress: false,
     forceRefetchItems: false,
     fetchOnMount: true,
+    showPanelHeader: true,
     baseFilter: {},
     baseOrFilter: [],
     tableFields: [],
@@ -521,14 +523,18 @@ class EntityList extends Component {
   }
 
   render() {
-    const { items } = this.props;
+    const { items, showPanelHeader } = this.props;
     if (items === null) {
       return (<LoadingItemPlaceholder />);
     }
     return (
       <Row>
         <Col lg={12} >
-          <Panel header={this.renderPanelHeader()}>
+          <Panel
+            header={showPanelHeader
+              ? this.renderPanelHeader()
+              : null}
+          >
             { this.renderFilter() }
             { this.renderList() }
           </Panel>

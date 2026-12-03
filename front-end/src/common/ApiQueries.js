@@ -620,6 +620,31 @@ export const handleRejectPendingPaymentsQuery = logStamp => ({
   ],
 });
 
+export const generateReversalsFileQuery = (
+  paymentGateway,
+  fileType,
+  logStamp,
+  originalTxids = []
+) => {
+  const params = [
+    { payment_gateway: paymentGateway },
+    { file_type: fileType },
+    { log_stamp: logStamp },
+  ];
+
+  if (originalTxids.length > 0) {
+    params.push({
+      original_txid: originalTxids.join(','),
+    });
+  }
+
+  return {
+    api: 'custompaymentgateway',
+    action: 'generateReversalsFile',
+    params,
+  };
+};
+
 export const sendTransactionsReceiveFileQuery = (paymentGateway, fileType, file, paymentsFileType, source) => {
   const formData = new FormData();
   formData.append('payment_gateway', paymentGateway);

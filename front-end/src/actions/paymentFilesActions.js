@@ -14,6 +14,7 @@ import {
   cancelTransactionsRequestFileQuery,
   handleAcceptPendingPaymentsQuery,
   handleRejectPendingPaymentsQuery,
+  generateReversalsFileQuery,
 } from '@/common/ApiQueries';
 import { showDanger } from './alertsActions';
 
@@ -165,3 +166,34 @@ export const sendTransactionsReceiveFile = (paymentGateway, fileType, file, paym
       return Promise.reject();
     });
 }
+
+export const generateReversalsFile = (
+  paymentGateway,
+  fileType,
+  logStamp,
+  originalTxids = []
+) => (dispatch) => {
+  const query = generateReversalsFileQuery(
+    paymentGateway,
+    fileType,
+    logStamp,
+    originalTxids
+  );
+
+  return apiBillRun(query)
+    .then(success => dispatch(
+      apiBillRunSuccessHandler(
+        success,
+        'Reversals file creation initiated'
+      )
+    ))
+    .catch((error) => {
+      dispatch(
+        apiBillRunErrorHandler(
+          error,
+          'Error creating reversals file'
+        )
+      );
+      return Promise.reject();
+    });
+};

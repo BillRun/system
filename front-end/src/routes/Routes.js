@@ -46,6 +46,7 @@ import AutoRenewSetup from '@/components/AutoRenew/AutoRenewSetup';
 import CustomFields from '@/components/CustomFields';
 import Events from '@/components/Events';
 import RequestPaymentFiles from '@/components/PaymentFiles/RequestPaymentFiles';
+import Reversals from '@/components/Reversals';
 import ResponsePaymentFiles from '@/components/PaymentFiles/ResponsePaymentFiles';
 import PaymentsFiles from '@/components/PaymentFiles/PaymentsFiles';
 import ChargeList from '@/components/Charging';
@@ -97,6 +98,7 @@ const AuthInvoicesList        = Authentication(InvoicesList);
 const AuthPaymentsFiles       = Authentication(PaymentsFiles);
 const AuthChargeList          = Authentication(ChargeList);
 const AuthRequestPaymentFiles = Authentication(RequestPaymentFiles);
+const AuthReversals           = Authentication(Reversals);
 const AuthResponsePaymentFiles= Authentication(ResponsePaymentFiles);
 const AuthSettings            = Authentication(Settings);
 const AuthPaymentGateways     = Authentication(PaymentGateways);
@@ -205,6 +207,7 @@ const AppRoutes = () => (
           <Route path="charging" element={<AuthChargeList />} />
           <Route path="payment-files" element={<AuthRequestPaymentFiles />} />
           <Route path="response-payment-files" element={<AuthResponsePaymentFiles />} />
+          <Route path="reversals" element={<AuthReversals />} />
           <Route path="settings" element={<AuthSettings />} />
           <Route path="payment_gateways" element={<AuthPaymentGateways />} />
           <Route path="select_input_processor_template" element={<AuthSelectTemplate />} />
