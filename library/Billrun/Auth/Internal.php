@@ -26,7 +26,8 @@ class Billrun_Auth_Internal extends Billrun_Auth_Abstract {
             $username = $params['username'];
             $password = $params['password'];
 
-            if ($username != '' && !is_null($password)) {
+            // reject arrays/objects so request input can't inject query operators (e.g. username[$ne]=)
+            if (is_string($username) && $username !== '' && is_string($password)) {
                 $adapter = new Zend_Auth_Adapter_MongoDb($db, 'username', 'password');
 
                 $adapter->setIdentity($username);
