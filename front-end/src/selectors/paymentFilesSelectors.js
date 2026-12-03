@@ -145,3 +145,46 @@ export const paymentRequestFileTypeOptionsOptionsSelector = createSelector(
     )
   , Map())
 )
+
+export const paymentReversalsFilesSelector = createSelector(
+  paymentGatewaysSelector,
+  paymentGateways => paymentGateways.filter(
+    paymentGateway => paymentGateway.has('reversals')
+      && !paymentGateway.get('reversals', List()).isEmpty()
+  )
+);
+
+export const paymentReversalsGatewayOptionsSelector = createSelector(
+  paymentReversalsFilesSelector,
+  paymentGateways => paymentGateways
+    .map(paymentGateway => formatSelectOptions(Map({
+      value: paymentGateway.get('name', ''),
+      label: paymentGateway.get(
+        'title',
+        titleCase(paymentGateway.get('name', ''))
+      ),
+    })))
+    .toList()
+    .toArray()
+);
+
+export const paymentReversalsFileTypeOptionsSelector = createSelector(
+  paymentReversalsFilesSelector,
+  paymentGateways => paymentGateways.reduce(
+    (options, paymentGateway) => options.set(
+      paymentGateway.get('name', ''),
+      paymentGateway
+        .get('reversals', List())
+        .filter(reversal => reversal.has('file_type'))
+        .map(reversal => formatSelectOptions(Map({
+          value: reversal.get('file_type', ''),
+          label: reversal.get(
+            'title',
+            titleCase(reversal.get('file_type', ''))
+          ),
+        })))
+        .toArray()
+    ),
+    Map()
+  )
+);
