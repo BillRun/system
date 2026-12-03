@@ -133,15 +133,25 @@ abstract class Billrun_Generator_PaymentGateway_Custom {
         $this->fileGenerator->setDataRows($this->data);
         $this->fileGenerator->setTrailerRows($this->trailers);
         $this->fileGenerator->generate();
-	if (method_exists($this->fileGenerator, 'getXSDValidationErrors')) {
+        $this->updateLogGenerationSummary($this->logFile);
+        $this->updateLogSummaryInfo($this->logFile);
+		$this->logFile->setProcessTime();
+        if (method_exists($this->fileGenerator, 'getXSDValidationErrors')) {
             foreach ($this->fileGenerator->getXSDValidationErrors() as $validationError) {
                 Billrun_Factory::log($validationError, Zend_Log::ERR);
                 $this->logFile->updateLogFileField('errors', $validationError);
             }
+            if ($this->fileGenerator->isXSDValidationFailed()) {
+                // critical error of this file only - its log is closed and flagged, and
+                // the invalid file stays in the local directory: it is never moved to
+                // the remote directory, by this run or by send_file. The run goes on
+                // with the next files of the batch
+                $message = 'File ' . $fileName . ' failed the XSD validation - the file will not be sent';
+                Billrun_Factory::log($message, Zend_Log::ALERT);
+                $this->logFile->updateLogFileField('errors', $message);
+                $this->logFile->updateLogFileField('xsd_validation_failed', true);
+            }
         }
-        $this->updateLogGenerationSummary($this->logFile);
-        $this->updateLogSummaryInfo($this->logFile);
-		$this->logFile->setProcessTime();
         $this->logFile->saveLogFileFields();
         $this->generatedFiles[] = array('file_name' => $fileName, 'log_file' => $this->logFile);
         if (!empty($this->batchLogFile)) {
@@ -253,7 +263,8 @@ abstract class Billrun_Generator_PaymentGateway_Custom {
      * run (the stats were already accumulated onto it, in memory, by
      * updateLogGenerationSummary as each file closed). Every member file's errors
      * stay on its own log record only - the batch log carries only the run-level
-     * (abort) errors. No-op for a single-file run (no batch log was created).
+     * (abort) errors, plus one line per member file that failed the XSD validation
+     * and was not sent. No-op for a single-file run (no batch log was created).
      * Safe to call more than once - later calls only append the extra error.
      */
     protected function finalizeBatchLog($errorMessage = null) {
@@ -268,6 +279,11 @@ abstract class Billrun_Generator_PaymentGateway_Custom {
             return;
         }
         $this->batchFinalized = true;
+        foreach ($this->generatedFiles as $generatedFile) {
+            if ($this->isXsdValidationFailedFile($generatedFile['log_file'])) {
+                $this->batchLogFile->updateLogFileField('errors', 'File ' . $generatedFile['file_name'] . ' failed the XSD validation - the file was not sent');
+            }
+        }
         $this->batchLogFile->updateLogFileField('is_batch_log', true);
         $this->batchLogFile->updateLogFileField('files_count', count($this->generatedFiles));
         $this->updateLogSummaryInfo($this->batchLogFile);
@@ -532,6 +548,9 @@ abstract class Billrun_Generator_PaymentGateway_Custom {
     public function shouldFileBeMoved() {
         $shouldMove = false;
         foreach ($this->getGeneratedFilesForMove() as $generatedFile) {
+            if ($this->isXsdValidationFailedFile($generatedFile['log_file'])) {
+                continue;
+            }
             $localPath = $this->localDir . '/' . $generatedFile['file_name'];
             if (file_exists($localPath) && !empty(file_get_contents($localPath))) {
                 $shouldMove = true;
@@ -543,6 +562,17 @@ abstract class Billrun_Generator_PaymentGateway_Custom {
             }
         }
         return $shouldMove;
+    }
+
+    /**
+     * Whether the file of the given log record failed the XSD validation - such a
+     * file is kept in the local directory and is never moved to the remote one.
+     *
+     * @param Billrun_LogFile_CustomPaymentGateway $logFile the file's log record
+     * @return bool
+     */
+    protected function isXsdValidationFailedFile($logFile) {
+        return !empty($logFile) && $logFile->getLogFileFieldValue('xsd_validation_failed', false);
     }
 
     /**
@@ -588,7 +618,7 @@ abstract class Billrun_Generator_PaymentGateway_Custom {
             $fileName = $generatedFile['file_name'];
             $logFile = $generatedFile['log_file'];
             $localPath = $this->localDir . '/' . $fileName;
-            if (!file_exists($localPath) || empty(file_get_contents($localPath))) {
+            if ($this->isXsdValidationFailedFile($logFile) || !file_exists($localPath) || empty(file_get_contents($localPath))) {
                 continue;
             }
             $filePath = rtrim($exportDetails['export_directory'], DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR . $fileName;
