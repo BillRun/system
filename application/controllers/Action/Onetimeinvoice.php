@@ -33,6 +33,12 @@ class OnetimeinvoiceAction extends ApiAction {
 	protected $processsedCdrs = array();
 	public $invoice;
 
+	/**
+	 * stamps of cdrs that this request actually inserted to the lines collection
+	 * @var array
+	 */
+	protected $storedCdrStamps = array();
+
 	public function execute($arg = null) {
 		$this->allowed();
 
@@ -154,7 +160,7 @@ class OnetimeinvoiceAction extends ApiAction {
 			$aggregator->aggregate();
 		} catch (\Exception $e) {
 			Billrun_Factory::log("Aggregation failed. Rolling back CDRs.", Zend_Log::ERR);
-			$stampsToDelete = array_column($this->processsedCdrs, 'stamp');
+			$stampsToDelete = $this->storedCdrStamps;
 			if (!empty($stampsToDelete)) {
 				Billrun_Factory::db()->linesCollection()->remove([
 					'stamp' => ['$in' => $stampsToDelete]
@@ -361,6 +367,9 @@ class OnetimeinvoiceAction extends ApiAction {
 
 	protected function processCDRs($inputCdrs, $oneTimeStamp, $inMemory = false) {
 		$processedCdrs = [];
+		if (!$this->validateNoIdenticalCdrs($inputCdrs)) {
+			return false;
+		}
 		//Verify the cdrs data
 		foreach ($inputCdrs as &$cdr) {
 			if ($this->aid != $cdr['aid']) {
@@ -378,6 +387,25 @@ class OnetimeinvoiceAction extends ApiAction {
 		}
 
 		return $processedCdrs;
+	}
+
+	/**
+	 * Identical CDRs in the same request get the same stamp, so only one of them would be saved as a line.
+	 * Fail the request (before any line is saved) instead of silently invoicing less than was requested.
+	 * Not relevant when duplicate credit CDRs are allowed, as every CDR gets a unique stamp.
+	 *
+	 * @param array $inputCdrs the CDRs received in the request
+	 * @return boolean true if the request has no identical CDRs
+	 */
+	protected function validateNoIdenticalCdrs($inputCdrs) {
+		if (Billrun_Factory::config()->getConfigValue('billrun.immediate_invoice.allow_duplicate_credit_cdrs', 0)) {
+			return true;
+		}
+		if (count(array_unique(array_map('serialize', $inputCdrs))) != count($inputCdrs)) {
+			$this->setError('The request contains identical CDRs - every CDR in a one time invoice request must be unique');
+			return false;
+		}
+		return true;
 	}
 
 	/**
@@ -453,7 +481,9 @@ class OnetimeinvoiceAction extends ApiAction {
 	}
 
 	protected function parseCredit($credit_row) {
-		$credit_row['rand'] = rand(1, 1000000);
+		if (Billrun_Factory::config()->getConfigValue('billrun.immediate_invoice.allow_duplicate_credit_cdrs', 0)) {
+			$credit_row['rand'] = rand(1, 1000000);
+		}
 		$ret = $this->validateCDRFields($credit_row);
 		$ret['source'] = 'credit';
 		$ret['stamp'] = Billrun_Util::generateArrayStamp($credit_row);
@@ -481,18 +511,13 @@ class OnetimeinvoiceAction extends ApiAction {
 
 	protected function processCDR($cdr, $inMemory = false) {
 		Billrun_Factory::log("Process of credit starting", Zend_Log::INFO);
-		$options = array(
-			'type' => 'Credit',
-			'parser' => 'none',
-			'rand' => $cdr['rand'],
-			'in_memory' => $inMemory,
-		);
 		$processor = $this->getProcessorForCDR($cdr, $inMemory);
 		$processor->addDataRow($cdr);
 		if ($processor->process() === false) {
 			$this->setError('Processing Error for CDR' . json_encode($cdr));
 			return FALSE;
 		}
+		$this->storedCdrStamps = array_merge($this->storedCdrStamps, array_column($processor->getStoredLines(), 'stamp'));
 		Billrun_Factory::log("Process of credit ended", Zend_Log::INFO);
 		return current($processor->getAllLines());
 	}
@@ -501,7 +526,6 @@ class OnetimeinvoiceAction extends ApiAction {
 		$options = [
 			'type' => 'Credit',
 			'parser' => 'none',
-			'rand' => $cdr['rand'],
 			'in_memory' => $inMemoryProcessing,
 		];
 		return Billrun_Processor::getInstance($options);
