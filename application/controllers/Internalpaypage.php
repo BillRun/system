@@ -16,10 +16,19 @@ require_once APPLICATION_PATH . '/application/controllers/Externalpaypage.php';
  */
 
 class InternalPaypageController extends ExternalPaypageController {
+	use Billrun_Traits_Api_UserPermissions;
 	use Billrun_Traits_Api_PageRedirect;
 
 	public function init() {
 		Billrun_Factory::db();
+	}
+
+	/**
+	 * The page shows the account details, so it requires the same permission as the create action
+	 */
+	public function indexAction() {
+		$this->allowed();
+		parent::indexAction();
 	}
 
 	public function createAction() {
@@ -115,5 +124,9 @@ class InternalPaypageController extends ExternalPaypageController {
 
 		header("Location: /paymentgateways/getRequest?data=" . json_encode($signed));
 		return false;
+	}
+
+	protected function getPermissionLevel() {
+		return Billrun_Traits_Api_IUserPermissions::PERMISSION_ADMIN;
 	}
 }

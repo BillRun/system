@@ -13,14 +13,11 @@
  * @since    5.0
  */
 class ExternalPaypageController extends Yaf_Controller_Abstract { // CAUTIOUS WHEN ENABLING THIS CLASS
-	use Billrun_Traits_Api_UserPermissions;
-
 	public function init() {
 		Billrun_Factory::db();
 	}
 
 	public function indexAction() {
-		$this->allowed();
 		$view = new Yaf_View_Simple(Billrun_Factory::config()->getConfigValue('application.directory') . '/views/paypage');
 		$request = $this->getRequest()->getRequest();
 		$action = $this->getRequest()->get('action', 'create');
@@ -160,10 +157,6 @@ class ExternalPaypageController extends Yaf_Controller_Abstract { // CAUTIOUS WH
 				'image_url' => $imageUrls[$gatewayConfig['name']] ?? ''
 			];
 		}, $allowedConfigPaymentGateways);
-	}
-
-	protected function getPermissionLevel() {
-		return Billrun_Traits_Api_IUserPermissions::PERMISSION_ADMIN;
 	}
 
 }
