@@ -438,7 +438,7 @@ class Billrun_Plan extends Billrun_Service {
 	 * calcualte the date based on monthly difference from activation.
 	 * @return the unix time of the  monthly fraction from activation.
 	 */
-	public static function monthDiffToDate($cycleFraction , $activationTime , $isStart = TRUE, $deactivationTime = FALSE,$deactivated = FALSE,$cycleDuration = 1) {
+	public static function monthDiffToDate($cycleFraction , $activationTime , $isStart = TRUE, $deactivationTime = FALSE,$deactivated = FALSE,$cycleDuration = 1, $cycleLength = null, $cycleStartDay = 1) {
 		if(empty($cycleFraction) ) {
 			return $isStart ? $activationTime : $deactivationTime;
 		}
@@ -448,7 +448,7 @@ class Billrun_Plan extends Billrun_Service {
 
 		//add the starting month fraction
 		$addedDays = $activation->format('t') - $activation->format('d') + 1;
-		$startFraction = ( $addedDays ) / $activation->format('t');
+		$startFraction = ( $addedDays ) / ($cycleLength ?: $activation->format('t'));
 		$resultDate = new DateTime($activation->format('Y-m-d'));
 
 		if($cycleFraction - $startFraction > 0) {
@@ -468,10 +468,10 @@ class Billrun_Plan extends Billrun_Service {
 		if( $i != 0 ) {
 			//based on the starting month fraction  retrive the  current month fraction
 			$endFraction = $i;
-			$daysInMonth = $resultDate->format('t');
+			$daysInMonth = $cycleLength ?: $resultDate->format('t');
 			$roundedDays = floor(round($daysInMonth *  $endFraction ,6));
 			$resultDate->modify($roundedDays.' day');
-			if($resultDate->format('t') != $resultDate->format('d') && $resultDate->format('d') != "01" && empty($deactivated)) {
+			if($resultDate->format('t') != $resultDate->format('d') && $resultDate->format('d') != "01" && $resultDate->format('j') != $cycleStartDay && empty($deactivated)) {
 				$resultDate->modify('-1 day');
 			}
 		}

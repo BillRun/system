@@ -26,8 +26,8 @@ class Billrun_Plans_Charge_Arrears_Notprorated_Month extends Billrun_Plans_Charg
 					$charges[] = array('value' => $price['price'] * $quantity, 'cycle' => $tariff['from'], 'full_price' => floatval($tariff['price']) ,'prorated_start' =>false,'prorated_end' =>false,"start"=>$this->cycle->start(),'end'=> $this->cycle->end(),
 					'deactivation_date'=>  $this->deactivation,
 					'activation_date'=>  $this->activation,
-					'start_date' => new Mongodloid_Date(Billrun_Plan::monthDiffToDate($price['start'], $this->activation)),
-					'end_date'   => new Mongodloid_Date(Billrun_Plan::monthDiffToDate($price['end'], $this->activation, FALSE, $this->deactivation, $this->deactivation && $this->cycle->end() > $this->deactivation))
+					'start_date' => new Mongodloid_Date($this->monthDiffToDate($price['start'], $this->activation)),
+					'end_date'   => new Mongodloid_Date($this->monthDiffToDate($price['end'], $this->activation, FALSE, $this->deactivation, $this->deactivation && $this->cycle->end() > $this->deactivation))
 					);
 				}
 			}
@@ -45,7 +45,7 @@ class Billrun_Plans_Charge_Arrears_Notprorated_Month extends Billrun_Plans_Charg
 		$formatActivation = date('Y-m-01', $this->activation);
 		$formatStart = date(Billrun_Base::base_dateformat, strtotime('-1 day', $this->cycle->start()));
 		$formatEnd = date(Billrun_Base::base_dateformat,  $this->cycle->end() - 1 );
-		$this->startOffset = Billrun_Utils_Time::getMonthsDiff($formatActivation, $formatStart);
-		$this->endOffset = Billrun_Utils_Time::getMonthsDiff($formatActivation, $formatEnd);
+		$this->startOffset = Billrun_Utils_Time::getMonthsDiff($formatActivation, $formatStart, $this->getCycleLength());
+		$this->endOffset = Billrun_Utils_Time::getMonthsDiff($formatActivation, $formatEnd, $this->getCycleLength());
 	}
 }

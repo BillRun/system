@@ -394,13 +394,16 @@ class Billrun_Utils_Time {
 	 * Function calculates inclusive diff. i.e. identical dates return diff > 0
 	 * @param type $from
 	 * @param type $to
+	 * @param int $cycleLength optional - divide partial months by the cycle length instead of the month length
 	 * @return type
 	 */
-	public static function getMonthsDiff($from, $to) {
+	public static function getMonthsDiff($from, $to, $cycleLength = null) {
 		$minDate = new DateTime($from);
 		$maxDate = new DateTime($to);
+		$fromMonthDays = $cycleLength ?: $minDate->format('t');
+		$toMonthDays = $cycleLength ?: $maxDate->format('t');
 		if ($minDate->format('Y') == $maxDate->format('Y') && $minDate->format('m') == $maxDate->format('m')) {
-			return ($maxDate->format('d') - $minDate->format('d') + 1) / $minDate->format('t');
+			return ($maxDate->format('d') - $minDate->format('d') + 1) / $fromMonthDays;
 		}
 		$yearDiff = $maxDate->format('Y') - $minDate->format('Y');
 		switch ($yearDiff) {
@@ -411,7 +414,7 @@ class Billrun_Utils_Time {
 				$months = $maxDate->format('m') + 11 - $minDate->format('m') + ($yearDiff - 1) * 12;
 				break;
 		}
-		return ($minDate->format('t') - $minDate->format('d') + 1) / $minDate->format('t') + $maxDate->format('d') / $maxDate->format('t') + $months;
+		return ($minDate->format('t') - $minDate->format('d') + 1) / $fromMonthDays + $maxDate->format('d') / $toMonthDays + $months;
 	}
 
 

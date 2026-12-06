@@ -56,8 +56,27 @@ class Billrun_Plans_Charge_Arrears_Month extends Billrun_Plans_Charge_Base {
 		$adjustedDeactivation = (empty($this->deactivation) || (!$this->proratedEnd && !$this->isTerminated() || !$this->proratedTermination && $this->isTerminated() ) ? $this->cycle->end() : $this->deactivation - 1);
 		$formatEnd = date(Billrun_Base::base_dateformat, min( $adjustedDeactivation, $this->cycle->end() - 1) );
 		
-		$this->startOffset = Billrun_Utils_Time::getMonthsDiff($formatActivation, $formatStart);
-		$this->endOffset = Billrun_Utils_Time::getMonthsDiff($formatActivation, $formatEnd);
+		$this->startOffset = Billrun_Utils_Time::getMonthsDiff($formatActivation, $formatStart, $this->getCycleLength());
+		$this->endOffset = Billrun_Utils_Time::getMonthsDiff($formatActivation, $formatEnd, $this->getCycleLength());
+	}
+
+	/**
+	 * The cycle days count, or null for cycles that start on the 1st
+	 */
+	protected function getCycleLength() {
+		$cycleStartDay = (int) date('j', $this->cycle->start());
+		if ($cycleStartDay == 1) {
+			return null;
+		}
+		return $this->cycle->days();
+	}
+
+	/**
+	 * Billrun_Plan::monthDiffToDate with the current cycle length
+	 */
+	protected function monthDiffToDate($cycleFraction, $activationTime, $isStart = TRUE, $deactivationTime = FALSE, $deactivated = FALSE, $cycleDuration = 1) {
+		$cycleStartDay = (int) date('j', $this->cycle->start());
+		return Billrun_Plan::monthDiffToDate($cycleFraction, $activationTime, $isStart, $deactivationTime, $deactivated, $cycleDuration, $this->getCycleLength(), $cycleStartDay);
 	}
 
 	/**
@@ -71,13 +90,13 @@ class Billrun_Plans_Charge_Arrears_Month extends Billrun_Plans_Charge_Base {
 		$endProration =  $this->proratedEnd && !$this->isTerminated() || ($this->proratedTermination && $this->isTerminated());
 		$proratedActivation =  $this->proratedStart  ? $this->activation :Billrun_Billingcycle::getBillrunStartTimeByDate(date(Billrun_Base::base_dateformat,$this->activation));
 		$proratedEnding =  $this->cycle->end() >= $this->deactivation ? $this->deactivation : FALSE  ;
-		return [	'start_date' => new Mongodloid_Date(Billrun_Plan::monthDiffToDate($price['start'],  $this->activation )),
-					'start' => $this->proratedStart ? Billrun_Plan::monthDiffToDate($price['start'], $proratedActivation) : $this->cycle->start(),
-					'prorated_start_date' => new Mongodloid_Date($this->proratedStart &&  $this->activation >  $this->cycle->start() ? Billrun_Plan::monthDiffToDate($price['start'], $proratedActivation) : $this->cycle->start()),
+		return [	'start_date' => new Mongodloid_Date($this->monthDiffToDate($price['start'],  $this->activation )),
+					'start' => $this->proratedStart ? $this->monthDiffToDate($price['start'], $proratedActivation) : $this->cycle->start(),
+					'prorated_start_date' => new Mongodloid_Date($this->proratedStart &&  $this->activation >  $this->cycle->start() ? $this->monthDiffToDate($price['start'], $proratedActivation) : $this->cycle->start()),
 					'prorated_start' =>  $this->proratedStart ,
-					'end' => $endProration ? Billrun_Plan::monthDiffToDate($price['end'], $proratedActivation, FALSE, $proratedEnding, $this->deactivation && $this->cycle->end() > $this->deactivation) : $this->cycle->end(),
-					'prorated_end_date' => new Mongodloid_Date($endProration  && $this->cycle->end() > $this->deactivation ? Billrun_Plan::monthDiffToDate($price['end'], $proratedActivation, FALSE, $proratedEnding, $this->deactivation && $this->cycle->end() > $this->deactivation) : $this->cycle->end()),
-					'end_date' => new Mongodloid_Date(Billrun_Plan::monthDiffToDate($price['end'],  $this->activation , FALSE, $this->deactivation ,$this->deactivation && $this->cycle->end() > $this->deactivation)),
+					'end' => $endProration ? $this->monthDiffToDate($price['end'], $proratedActivation, FALSE, $proratedEnding, $this->deactivation && $this->cycle->end() > $this->deactivation) : $this->cycle->end(),
+					'prorated_end_date' => new Mongodloid_Date($endProration  && $this->cycle->end() > $this->deactivation ? $this->monthDiffToDate($price['end'], $proratedActivation, FALSE, $proratedEnding, $this->deactivation && $this->cycle->end() > $this->deactivation) : $this->cycle->end()),
+					'end_date' => new Mongodloid_Date($this->monthDiffToDate($price['end'],  $this->activation , FALSE, $this->deactivation ,$this->deactivation && $this->cycle->end() > $this->deactivation)),
 					'prorated_end' =>  $endProration,
 					'deactivation_date'=>  $this->deactivation,
 					'activation_date'=>  $this->activation,
