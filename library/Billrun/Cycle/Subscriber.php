@@ -37,6 +37,21 @@ class Billrun_Cycle_Subscriber extends Billrun_Cycle_Common {
 	 *      This variable stores information about the subscriber's parent account.
 	 **/
 	protected $parentAccount = [];
+
+	/**
+	 * @var array
+	 */
+	public $mongoPlans;
+
+	/**
+	 * @var int
+	 */
+	public $sid;
+
+	/**
+	 * @var int
+	 */
+	public $aid;
 	/**
 	 * Validate the input
 	 * @param array $input
@@ -116,6 +131,7 @@ class Billrun_Cycle_Subscriber extends Billrun_Cycle_Common {
 		$aggregatedPlans = $this->generalAggregate($this->records['plans'], Billrun_Cycle_Data_Plan::class);
 		Billrun_Factory::log("Aggregating services!");
 		$aggregatedServices = $this->generalAggregate($this->records['services'], Billrun_Cycle_Data_Service::class);
+		$usageLines =[];
 		if($this->cycleAggregator->shouldLoadSubscriberLines($this->sid)){
 			$usageLines = $this->loadSubscriberLines();
 		}
@@ -175,6 +191,9 @@ class Billrun_Cycle_Subscriber extends Billrun_Cycle_Common {
 			$bufferCount += $addCount;
 			$cursor = $linesCol->query($query)->cursor()->fields($fields)
 					->sort($sort)->skip($bufferCount)->limit($limit)->timeout(Billrun_Factory::config()->getConfigValue('db.long_queries_timeout',14400000));
+			if ($this->cycleAggregator->isOneTime()) {
+				$cursor->setReadPreference('RP_PRIMARY');
+			}
 			foreach ($cursor as $line) {
 				$ret[$line['stamp']] = $line->getRawData();
 			}
@@ -273,7 +292,13 @@ class Billrun_Cycle_Subscriber extends Billrun_Cycle_Common {
 
 		Billrun_Factory::dispatcher()->trigger('beforeConstructServices',array($this,&$services,&$stumpLine));
 		foreach ($services as &$arrService) {
-			$revisionOverrides = isset($arrService['overrides']) ? $arrService['overrides'] : $data['overrides'];
+			if (isset($arrService['overrides']) && is_array($arrService['overrides'])) {
+				$revisionOverrides = $arrService['overrides'];
+			} else if (isset($data['overrides']) && is_array($data['overrides'])) {
+				$revisionOverrides = $data['overrides'];
+			} else {
+				$revisionOverrides = [];
+			}
 			$overrideData['overrides'] = array_filter($revisionOverrides, function($override) use ($arrService) {
 				return $override['type'] != 'service' || empty($override['id']) || $arrService['service_id'] == $override['id'];
 			});
@@ -321,7 +346,7 @@ class Billrun_Cycle_Subscriber extends Billrun_Cycle_Common {
 			$mongoPlans = $this->cycleAggregator->getPlans($this->parentAccount,$value);
 			// Plan name
 			$index = $value['plan'];
-			if(!isset($mongoPlans[$index])) {
+			if($index === null || !isset($mongoPlans[$index])) {
 				if(!empty($value['sid'])) {
 				Billrun_Factory::log("Ignoring inactive plan: " . print_r($value,1));
 				}
@@ -467,16 +492,20 @@ class Billrun_Cycle_Subscriber extends Billrun_Cycle_Common {
 												['name','start','quantity','service_id'] // Sepearate service by
 )
 											  );
-				 $serviceData = array_merge(  $tmpService,
-											array('name' => $tmpService['name'],
-											'quantity' => Billrun_Util::getFieldVal($tmpService['quantity'],1),
-											'service_id' => Billrun_Util::getFieldVal($tmpService['service_id'],null),
-											'plan' => $subscriber['sid'] != 0 ? $subscriber['plan'] : null,
-											'start'=> max($tmpService['from']->sec + ($tmpService['from']->usec/ 1000000), $activationDate),
-										'end'=> min($tmpService['to']->sec +($tmpService['to']->usec/ 1000000),  $deactivationDate),
-										'overrides' => Billrun_Util::getFieldVal($subscriber['overrides'], []),
-										'compare_fields' => $srvStampFields)
-					);
+				$serviceData = array_merge(
+					$tmpService,
+					array(
+						'name' => $tmpService['name'],
+						'quantity' => Billrun_Util::getFieldVal($tmpService['quantity'], 1),
+						'service_id' => Billrun_Util::getFieldVal($tmpService['service_id'], null),
+						'plan' => $subscriber['sid'] != 0 ? $subscriber['plan'] : null,
+						'start' => max($tmpService['from']->sec + ($tmpService['from']->usec / 1000000), $activationDate),
+						'end' => min($tmpService['to']->sec + ($tmpService['to']->usec / 1000000), $deactivationDate),
+						'overrides' => Billrun_Util::getFieldVal($subscriber['overrides'], []),
+						'compare_fields' => $srvStampFields,
+					)
+				);
+
 
 					//Fix Quantitative  services which their quantity changed but not their from date
 					if(!empty($currentMongoSrv['quantitative']) && !empty($currentMongoSrv['prorated']) && !empty($previousServices) ) {
@@ -516,7 +545,7 @@ class Billrun_Cycle_Subscriber extends Billrun_Cycle_Common {
 		$includedServices = array();
 		if(!empty($plansData['plans']) ) {
 			foreach($plansData['plans'] as $planData) {
-				if(!empty($this->mongoPlans[$planData['plan']]['include']['services'])) {
+				if(!empty($planData['plan']) && !empty($this->mongoPlans[$planData['plan']]['include']['services'])) {
 					foreach($this->mongoPlans[$planData['plan']]['include']['services'] as $srvName) {
 						$includedServices[] = array(
 												'name'=> $srvName,

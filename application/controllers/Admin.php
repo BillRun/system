@@ -1064,7 +1064,8 @@ class AdminController extends Yaf_Controller_Abstract {
 		$username = $this->getRequest()->get('username');
 		$password = $this->getRequest()->get('password');
 
-		if ($username != '' && !is_null($password)) {
+		// reject arrays/objects so request input can't inject query operators (e.g. username[$ne]=)
+		if (is_string($username) && $username !== '' && is_string($password)) {
 			$adapter = new Zend_Auth_Adapter_MongoDb(
 					$db, 'username', 'password'
 			);
@@ -1456,7 +1457,7 @@ class AdminController extends Yaf_Controller_Abstract {
 	 * 
 	 * @return string the render layout including the page (component)
 	 */
-	protected function render($tpl, array $parameters = null) {
+	protected function render(string $tpl, array $parameters = null): string {
 		if ($tpl == 'edit' || $tpl == 'confirm' || $tpl == 'logdetails' || $tpl == 'wholesaleajax') {
 			return parent::render($tpl, $parameters);
 		}
@@ -1793,11 +1794,17 @@ class AdminController extends Yaf_Controller_Abstract {
 
 		$value = $convertedValue;
 
-		list($operator, $value) = each($this->getOperatorValuePair($operator, $convertedValue));
+//		list($operator, $value) = each($this->getOperatorValuePair($operator, $convertedValue)); // remove PHP 8 compat
+		$opValPair = $this->getOperatorValuePair($operator, $convertedValue);
+		$operator = key($opValPair);
+		$value = current($opValPair);
 
 		// Handle a db ref option.
 		if ($advancedOptions[$key]['type'] == 'dbref') {
-			list($operator, $value) = each($this->setManualFilterForDbref($value, $operator, $advancedOptions[$key]));
+//			list($operator, $value) = each($this->setManualFilterForDbref($value, $operator, $advancedOptions[$key])); // remove PHP 8 compat
+			$opValPair = $this->setManualFilterForDbref($value, $operator, $advancedOptions[$key]);
+			$operator = key($opValPair);
+			$value = current($opValPair);
 		}
 
 		$query[$key][$operator] = $value;
