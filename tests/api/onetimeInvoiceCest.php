@@ -200,6 +200,25 @@ class onetimeInvoiceCest
         $I->assertEquals(100, $subscriberLine['aprice']);
     }
 
+    public function testOnetime_invoice_duplicate_request_creates_single_line(ApiTester $I)
+    {
+        $this->createData($I);
+        $aid = $this->accountDetails['aid'];
+        $cdrs = $this->getCdrs([["aid" => $aid, "rate" => "ONETIME_INVOICE_TEST_RATE", "aprice" => 10]]);
+        $params = ['send_email' => 0, 'step' => 0, 'invoice_unixtime' => strtotime("now")];
+
+        $I->sendOnetimeInvoiceApi($cdrs, $aid, $params);
+        $I->dontSeeResponseContainsJson(['status' => 0]);
+
+        $I->sendOnetimeInvoiceApi($cdrs, $aid, $params);
+        $I->dontSeeResponseContainsJson(['status' => 0]);
+
+        $lines = iterator_to_array(\Billrun_Factory::db()->linesCollection()->query(['aid' => $aid, 'source' => 'credit'])->cursor());
+        $I->assertCount(1, $lines, 'duplicate identical onetime invoice requests must not create duplicate credit lines');
+        $line = current($lines);
+        $I->assertArrayNotHasKey('rand', $line->getRawData(), 'rand field should not be added to credit CDRs by default');
+    }
+
     public function getCdrs($cdrs) {
         foreach ($cdrs as &$cdr) {
             $cdr['sid'] = isset($cdr['sid']) ? $cdr['sid'] : 0;

@@ -49,6 +49,10 @@ class Generator_WkPdf extends Billrun_Generator_Pdf {
 	 */
 	protected $billrun_data;
 	protected $billrunColl;
+	public $tmp_paths;
+	public $render_detailed_quantitative_services;
+	public $view;
+	public $custom;
 
 	public function __construct($options) {
 		if(!empty($options['is_onetime'])) {
@@ -435,7 +439,7 @@ class Generator_WkPdf extends Billrun_Generator_Pdf {
 		$this->updateHtmlDynamicData($account);
 		//$ExporterFlagsString = Billrun_Factory::config()->getConfigValue(static::$type.'.exporter_flags','-R 0.1 -L 0 --print-media-type');
 		Billrun_Factory::log('Generating invoice ' . $pdf_name . " to : $pdf", Zend_Log::INFO);
-		exec($this->wkpdf_exec . " {$this->exporterFlags} --header-html {$this->tmp_paths['header']} --footer-html {$this->tmp_paths['footer']} {$html} {$pdf}");
+		exec($this->wkpdf_exec . " {$this->exporterFlags} --header-html " . escapeshellarg($this->tmp_paths['header']) . " --footer-html " . escapeshellarg($this->tmp_paths['footer']) . " " . escapeshellarg($html) . " " . escapeshellarg($pdf));
 
 		if (Billrun_Factory::config()->getConfigValue(self::$type . '.exclude_pages')) {
 			$firstPage = $this->view_path . 'first_page/main.phtml';

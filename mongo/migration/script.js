@@ -1348,7 +1348,7 @@ lastConfig = runOnce(lastConfig, 'BRCD-2634', function() {
 			//                printjson(obj); // debug log
 			for (var subServiceObj in obj.services) {
 				//                    print("handle " + subServiceObj + " " + obj.services[subServiceObj].name);
-				serviceObj = db.services.findOne({ name: obj.services[subServiceObj].name, to: { $gt: ISODate() } });
+				serviceObj = db.services.findOne({ name: String(obj.services[subServiceObj].name), to: { $gt: ISODate() } });
 				if (serviceObj) {
 					cycleCount = serviceObj.price[serviceObj.price.length - 1].to;
 					//                    print("add months: " + cycleCount);
@@ -2316,7 +2316,7 @@ runOnce(lastConfig, 'BRCD-4748', function () {
 // BRCD-5499: update jsignpdf exec_path to the bundled jsignpdf 3.1.0 launcher script.
 runOnce(lastConfig, 'BRCD-5499', function () {
 	if (typeof lastConfig.signer !== 'undefined' && typeof lastConfig.signer.jsignpdf !== 'undefined') {
-		lastConfig.signer.jsignpdf.exec_path = "/opt/jsignpdf-3.1.0/bin/jsignpdf.sh";
+		lastConfig.signer.jsignpdf.exec_path = "/opt/jsignpdf-3.2.1/bin/jsignpdf.sh";
 	}
 });
 
