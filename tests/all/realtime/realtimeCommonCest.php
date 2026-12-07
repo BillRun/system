@@ -35,6 +35,81 @@ class realtimeCommonCest
         ]);
     }
 
+    /**
+     * BRCD-5580 - the balance accumulates the rounded charges of the line (not the
+     * charges before rounding): rounding after tax, rounding before tax and a usage
+     * partly included in a plan group. A rebalance subtracts the rounded line
+     * charges, so it brings the balance back to 0, and pricing the lines again
+     * brings it back to the same charges.
+     */
+    public function realtimeBalanceAccumulatesRoundedCharges(ApiTester $I): void
+    {
+        $I->setSettings('usage_types', [[
+            'usage_type' => 'call', 'label' => 'call', 'property_type' => 'time',
+            'invoice_uom' => 'seconds', 'input_uom' => 'seconds',
+        ]]);
+        $uniq = time();
+        $group = "RT_ROUND_GROUP_$uniq"; // the rate that the plan group includes 4 seconds of
+        $rates = ["RT_ROUND_AFTER_$uniq" => 'after_tax', "RT_ROUND_BEFORE_$uniq" => 'before_tax', $group => 'after_tax'];
+        foreach ($rates as $key => $stage) {
+            $I->generateRate([
+                'key' => $key,
+                'rates' => ['call' => ['BASE' => ['rate' => [[
+                    'from' => 0, 'to' => 'UNLIMITED', 'interval' => 1, 'price' => 0.1755,
+                    'uom_display' => ['range' => 'seconds', 'interval' => 'seconds'],
+                ]]]]],
+                'rounding_rules' => ['rounding_type' => 'up', 'rounding_decimals' => 2, 'rounding_stage' => $stage],
+            ]);
+        }
+        $I->generatePlan(['name' => "RT_ROUND_PLAN_$uniq", 'include' => ['groups' => [$group => [
+            'usage_types' => ['call' => ['unit' => 'seconds']], 'value' => 4, 'rates' => [$group],
+            'account_shared' => false, 'account_pool' => false, 'quantity_affected' => false,
+        ]]]]);
+        $I->createAccountWithAllMandatoryCustomFields();
+        $aid = json_decode($I->grabResponse(), true)['entity']['aid'];
+        $I->generateSubscriber(['aid' => $aid, 'plan' => "RT_ROUND_PLAN_$uniq", 'from' => '2025-01-01']);
+        $sid = json_decode($I->grabResponse(), true)['entity']['sid'];
+
+        $cost = $costWithTax = 0;
+        foreach ($rates as $key => $stage) {
+            $I->sendRealTimeRequest('rt_common_example_realtime_1', ['sid' => $sid, 'rate' => $key, 'date' => date(DATE_ATOM), 'volume' => 10]);
+            $line = Billrun_Factory::db()->linesCollection()->query(['uf.rate' => $key])->cursor()->current()->getRawData();
+            $I->assertArrayHasKey('before_rounding', $line, "$key - the line charges are rounded");
+            $cost += $line['aprice'];
+            $costWithTax += $line['final_charge'];
+            $this->assertBalanceCharges($I, $sid, $cost, $costWithTax, "$key - rounded line charges");
+        }
+        $I->assertEquals(4, $line['in_group'], 'part of the last usage is included in the plan group');
+
+        $I->resetLines($aid, $line['billrun']);
+        // the rebalance request and the lines are from just now: shorten the offsets that hide them from the run
+        $offsets = ['resetlines.offset' => '1 hour', 'resetlines.process_time_offset' => '15 minutes'];
+        foreach ($offsets as $offset => $default) {
+            $offsets[$offset] = Billrun_Factory::config()->getConfigValue($offset, $default);
+            $I->overrideConfigValue($offset, '-1 second');
+        }
+        try {
+            $I->runCalculate('rebalance');
+        } finally {
+            foreach ($offsets as $offset => $original) {
+                $I->overrideConfigValue($offset, $original);
+            }
+        }
+        $this->assertBalanceCharges($I, $sid, 0, 0, 'rebalance reset');
+        $I->runCalculate(null, 'rt_common_example_realtime_1');
+        $this->assertBalanceCharges($I, $sid, $cost, $costWithTax, 'lines priced again after the rebalance');
+    }
+
+    /** the subscriber balance holds the given charges, in total and under the usage type */
+    protected function assertBalanceCharges(ApiTester $I, $sid, $cost, $costWithTax, $message)
+    {
+        $balance = Billrun_Factory::db()->balancesCollection()->query(['sid' => $sid])->cursor()->current()->getRawData()['balance'] ?? [];
+        foreach (['cost' => $cost, 'cost_with_tax' => $costWithTax] as $field => $expected) {
+            $I->assertEqualsWithDelta($expected, $balance[$field] ?? null, 0.000001, "$message - balance.$field");
+            $I->assertEqualsWithDelta($expected, $balance['totals']['call'][$field] ?? null, 0.000001, "$message - balance.totals.call.$field");
+        }
+    }
+
     public $inputProcessor = [
         "file_type" => "rt_common_example_realtime_1",
         "type" => "realtime",
