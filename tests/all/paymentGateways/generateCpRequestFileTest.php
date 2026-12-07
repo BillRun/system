@@ -784,7 +784,7 @@ class generateCpRequestFileTest extends \Codeception\Test\Unit
         $this->insertMasavRequestFileSettings(['max_records' => 2]);
         $this->createMasavAccountsWithDebts([10, 20]);
 
-        $this->sendGenerateRequestFileApi();
+        $this->sendGenerateRequestFileCommand();
 
         $this->assertCount(0, $this->getCpfLogs(['is_batch_log' => true]), 'a run that fits in one file must not create a batch log');
         $fileLogs = $this->getCpfLogs([]);
@@ -814,7 +814,7 @@ class generateCpRequestFileTest extends \Codeception\Test\Unit
         $this->insertMasavRequestFileSettings(['max_records' => 2]);
         $this->createMasavAccountsWithDebts([10, 20, 30, 40]);
 
-        $this->sendGenerateRequestFileApi();
+        $this->sendGenerateRequestFileCommand();
 
         $batchLogs = $this->getCpfLogs(['is_batch_log' => true]);
         $this->assertCount(1, $batchLogs);
@@ -854,7 +854,7 @@ class generateCpRequestFileTest extends \Codeception\Test\Unit
         // is not reset by cleanDB) - so drop the files previous runs left behind
         $this->removeMasavRequestFiles();
 
-        $this->sendGenerateRequestFileApi();
+        $this->sendGenerateRequestFileCommand();
 
         $batchLogs = $this->getCpfLogs(['is_batch_log' => true]);
         $this->assertCount(1, $batchLogs);
@@ -906,7 +906,7 @@ class generateCpRequestFileTest extends \Codeception\Test\Unit
         $this->insertMasavRequestFileSettings(['max_records' => 2]);
         $accountA = $this->seedTwoDebtsAccountBetweenOtherAccounts();
 
-        $this->sendGenerateRequestFileApi('one_payment');
+        $this->sendGenerateRequestFileCommand(null, null, 'one_payment');
 
         $batchLogs = $this->getCpfLogs(['is_batch_log' => true]);
         $this->assertCount(1, $batchLogs);
@@ -942,7 +942,7 @@ class generateCpRequestFileTest extends \Codeception\Test\Unit
         $this->insertMasavRequestFileSettings(['max_records' => 2]);
         $accountA = $this->seedTwoDebtsAccountBetweenOtherAccounts();
 
-        $this->sendGenerateRequestFileApi('multiple_payments');
+        $this->sendGenerateRequestFileCommand(null, null, 'multiple_payments');
 
         $batchLogs = $this->getCpfLogs(['is_batch_log' => true]);
         $this->assertCount(1, $batchLogs);
@@ -980,7 +980,7 @@ class generateCpRequestFileTest extends \Codeception\Test\Unit
     public function testPendingPaymentsOnBatchLogAreRefused() {
         $this->insertMasavRequestFileSettings(['max_records' => 1]);
         $this->createMasavAccountsWithDebts([10, 20]);
-        $this->sendGenerateRequestFileApi();
+        $this->sendGenerateRequestFileCommand();
         $batchLogs = $this->getCpfLogs(['is_batch_log' => true]);
         $this->assertCount(1, $batchLogs);
         $batchStamp = current($batchLogs)['stamp'];
@@ -1038,7 +1038,7 @@ class generateCpRequestFileTest extends \Codeception\Test\Unit
         $this->insertMasavRequestFileSettings(['max_records' => 1]);
         $this->createMasavAccountsWithDebts([10, 20, 30]);
 
-        $this->sendGenerateRequestFileApi();
+        $this->sendGenerateRequestFileCommand();
 
         $batchLogs = $this->getCpfLogs(['is_batch_log' => true]);
         $this->assertCount(1, $batchLogs);
@@ -1055,19 +1055,6 @@ class generateCpRequestFileTest extends \Codeception\Test\Unit
             $this->assertFileExists($fileLog['path']);
         }
         $this->assertCount(3, $this->getGeneratedFcBillsSortedByTxid(), 'the payments of all the files must be created');
-    }
-
-    /**
-     * Generate the request file through the API the UI uses
-     * (custompaymentgateway/generateTransactionsRequestFile). The API starts the
-     * generation in the background - the helper waits for it to finish.
-     *
-     * @param string|null $payMode one_payment / multiple_payments
-     * @return array the API response
-     */
-    protected function sendGenerateRequestFileApi($payMode = null) {
-        $options = $this->getPgOptions();
-        return $this->tester->sendGenerateRequestFileApi($options['payment_gateway'], $options['file_type'], $payMode);
     }
 
     /**

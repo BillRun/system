@@ -170,7 +170,7 @@ class BatchResponseFilesTest extends \Codeception\Test\Unit
             ])['entity'];
             $this->tester->payApi(['aid' => $account['aid'], 'amount' => $amount, 'dir' => 'tc']);
         }
-        $this->tester->sendGenerateRequestFileApi(self::TEST_GATEWAY, self::TEST_REQUEST_FILE_TYPE);
+        $this->tester->sendGenerateRequestFileCommand($this->cli, self::TEST_GATEWAY, self::TEST_REQUEST_FILE_TYPE);
 
         $batchLog = Billrun_Factory::db()->logCollection()->query(['source' => 'custom_payment_files', 'is_batch_log' => true])->cursor()->current();
         $this->assertFalse($batchLog->isEmpty(), 'the request run was expected to split to a batch');

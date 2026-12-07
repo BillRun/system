@@ -539,7 +539,7 @@ class generateCpReversalsFileTest extends \Codeception\Test\Unit
         $this->overrideTestGatewayGenerators(['max_records' => 1]);
         $this->setRelevantData();
         $second = $this->seedAdditionalAccountWithBill();
-        $this->sendGenerateRequestFileApi();
+        $this->sendGenerateRequestFileCommand();
         $batchLogs = $this->getCpfLogs(['is_batch_log' => true]);
         $this->assertCount(1, $batchLogs, 'the request run was expected to split to a batch');
         $batchStamp = current($batchLogs)['stamp'];
@@ -588,7 +588,7 @@ class generateCpReversalsFileTest extends \Codeception\Test\Unit
         $this->setRelevantData();
         $second = $this->seedAdditionalAccountWithBill(20);
         $third = $this->seedAdditionalAccountWithBill(30);
-        $this->sendGenerateRequestFileApi();
+        $this->sendGenerateRequestFileCommand();
         $this->captureGeneratedLogStamp();
         $this->assertNotEmpty($this->generated_log_stamp, 'the request file was not generated');
         $this->confirmGeneratedBills();
@@ -632,15 +632,6 @@ class generateCpReversalsFileTest extends \Codeception\Test\Unit
             $cancellationLogStamps[] = $cancellations[0]['log_stamp'];
         }
         $this->assertCount(3, array_unique($cancellationLogStamps), 'one cancellation in every reversals file');
-    }
-
-    /**
-     * Generate the request file through the API the UI uses
-     * (custompaymentgateway/generateTransactionsRequestFile). The API starts the
-     * generation in the background - the helper waits for it to finish.
-     */
-    protected function sendGenerateRequestFileApi() {
-        return $this->tester->sendGenerateRequestFileApi(self::TEST_GATEWAY, self::TEST_REQUEST_FILE_TYPE);
     }
 
     /**
