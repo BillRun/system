@@ -34,6 +34,11 @@ class Billrun_Generator_PaymentGateway_Xml {
     protected $cpf_type;
     protected $file_type;
     protected $xsd_validation_errors = array();
+    /**
+     * true when the generated file was validated against the XSD and found invalid
+     * @var bool
+     */
+    protected $xsd_validation_failed = false;
 
 
     public function __construct($options) {
@@ -243,20 +248,33 @@ class Billrun_Generator_PaymentGateway_Xml {
             . DIRECTORY_SEPARATOR . 'xsd';
         $xsdPath = $xsdDir . DIRECTORY_SEPARATOR . $this->xsd_file_name;
         if (!is_file($xsdPath)) {
-            $this->xsd_validation_errors[] = 'XSD file not found at ' . $xsdPath . ' - skipping validation';
+            $this->xsd_validation_errors[] = 'XSD file not found at ' . $xsdPath . ' - skipping validation of file ' . $this->file_name;
             return;
         }
         libxml_use_internal_errors(true);
         if (!$doc->schemaValidate($xsdPath)) {
+            $this->xsd_validation_failed = true;
             foreach (libxml_get_errors() as $error) {
-                $this->xsd_validation_errors[] = 'XSD validation: line ' . $error->line . ' - ' . trim($error->message);
+                $this->xsd_validation_errors[] = 'XSD validation of file ' . $this->file_name . ': line ' . $error->line . ' - ' . trim($error->message);
             }
             libxml_clear_errors();
+            return;
         }
+        Billrun_Factory::log('XSD validation of file ' . $this->file_name . ' against ' . $this->xsd_file_name . ' passed', Zend_Log::INFO);
     }
 
     public function getXSDValidationErrors() {
         return $this->xsd_validation_errors;
+    }
+
+    /**
+     * Whether the generated file failed the XSD validation (a missing XSD file
+     * only skips the validation - it is reported as an error, not as a failure).
+     *
+     * @return bool
+     */
+    public function isXSDValidationFailed() {
+        return $this->xsd_validation_failed;
     }
 
     /**

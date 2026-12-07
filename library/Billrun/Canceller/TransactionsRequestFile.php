@@ -222,7 +222,7 @@ class Billrun_Canceller_TransactionsRequestFile {
 		if ($deleted) {
 			Billrun_Factory::log("Deleted remote file: {$fileName}", Zend_Log::INFO);
 		} else {
-			$message = "Remote file '{$fileName}' not found on remote — already deleted, continuing.";
+			$message = "Remote file '{$fileName}' not found on remote — not sent or already deleted, continuing.";
 			Billrun_Factory::log($message, Zend_Log::NOTICE);
 			$this->appendLogWarning($message);
 		}
