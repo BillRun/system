@@ -338,6 +338,10 @@ class Reversals extends Component {
     );
   };
 
+  parseBoolean = (item, field) => (
+    item.get(field.id, false) ? 'Yes' : 'No'
+  );
+
   getLabel = key => (
     getFieldName(key, 'payment_files', titleCase(key))
   );
@@ -476,14 +480,17 @@ class Reversals extends Component {
     {
       id: 'waiting_for_confirmation',
       title: 'Waiting For Confirmation',
+      parser: this.parseBoolean,
     },
     {
       id: 'cancelled',
       title: 'Cancelled',
+      parser: this.parseBoolean,
     },
     {
       id: 'rejected',
       title: 'Rejected',
+      parser: this.parseBoolean,
     },
   ];
 
@@ -939,6 +946,7 @@ class Reversals extends Component {
             <Col lg={12}>
               <EntityList
                 entityKey="paymentsReversals"
+                forceRefetchItems={true}
                 api="get"
                 showRevisionBy={false}
                 baseFilter={{
