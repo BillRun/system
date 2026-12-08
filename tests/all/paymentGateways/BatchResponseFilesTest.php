@@ -230,9 +230,9 @@ class BatchResponseFilesTest extends \Codeception\Test\Unit
     // -------------------------------------------------------------------------
 
     protected function getPayment($txid) {
-        $payment = Billrun_Bill_Payment::queryPayments(['txid' => $txid, 'dir' => 'fc', 'rejection' => ['$ne' => true]]);
-        $this->assertFalse($payment->isEmpty(), 'payment ' . $txid . ' was not found');
-        return $payment->getRawData();
+        $payments = Billrun_Bill_Payment::queryPayments(['txid' => $txid, 'dir' => 'fc', 'rejection' => ['$ne' => true]]);
+        $this->assertNotEmpty($payments, 'payment ' . $txid . ' was not found');
+        return $payments[0];
     }
 
     protected function assertPaymentWaiting($txid) {
