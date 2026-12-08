@@ -531,7 +531,7 @@ class Billrun_Util {
 	public static function getForkUrl() {
 		$request = Yaf_Dispatcher::getInstance()->getRequest();
 		$protocol = (empty($request->getServer('HTTPS'))) ? 'http' : 'https';
-		return $protocol . '://' . $request->get('SERVER_ADDR') . '/' . $request->getBaseUri();
+		return $protocol . '://' . $request->getServer('SERVER_ADDR') . '/' . $request->getBaseUri();
 	}
 
 	/**
@@ -551,11 +551,11 @@ class Billrun_Util {
 		$forkUrl = self::getForkUrl();
 		$querystring = http_build_query($params);
 		if (!$post) {
-			$cmd = "wget -O /dev/null '" . $forkUrl . $url . "?" . $querystring .
-				"' > /dev/null & ";
+			$cmd = "wget -O /dev/null " . escapeshellarg($forkUrl . $url . "?" . $querystring) .
+				" > /dev/null & ";
 		} else {
-			$cmd = "wget -O /dev/null '" . $forkUrl . $url . "' --post-data '" . $querystring .
-				"' > /dev/null & ";
+			$cmd = "wget -O /dev/null " . escapeshellarg($forkUrl . $url) . " --post-data " . escapeshellarg($querystring) .
+				" > /dev/null & ";
 		}
 
 //		echo $cmd . "<br />" . PHP_EOL;
@@ -1023,6 +1023,37 @@ class Billrun_Util {
 	}
 
 	/**
+	 * Coerce a value to a strict boolean, handling bool, int and string ('true'/'false'/'1'/'0'/'yes'/
+	 * 'no'/'on'/'off') representations. Null and empty string return the provided default.
+	 *
+	 * @param mixed $value
+	 * @param bool $default
+	 * @return bool
+	 */
+	static public function toBool($value, $default = false) {
+		if (is_null($value)) {
+			return $default;
+		}
+		if (is_bool($value)) {
+			return $value;
+		}
+		if (is_int($value)) {
+			return $value !== 0;
+		}
+		if (is_float($value)) {
+			return $value != 0.0;
+		}
+		if (is_string($value)) {
+			$normalized = strtolower(trim($value));
+			if ($normalized === '') {
+				return $default;
+			}
+			return !in_array($normalized, array('0', 'false', 'no', 'off'), true);
+		}
+		return (bool) $value;
+	}
+
+	/**
 	 * method to log failed credit
 	 * 
 	 * @param array $row row to log
@@ -1078,6 +1109,9 @@ class Billrun_Util {
 	 * @return mixed the fixed date sting if possible or false  if the date couldn't be fixed.
 	 */
 	public static function fixShortHandYearDate($date, $format = "Y") {
+		if ($date === null) {
+			return false;
+		}
 		if (!preg_match('/^' . date($format, strtotime($date)) . '/', $date)) {
 			$date = substr(date("Y"), 0, 2) . $date;
 		}
@@ -1239,7 +1273,7 @@ class Billrun_Util {
 			}
 		}
 		if (empty($output)) {
-			Billrun_Factory::log("Bad RPC result: " . print_r($response, TRUE) . " Parameters sent: " . print_r($data, TRUE), Zend_Log::WARN);
+			Billrun_Factory::log("Bad RPC result: " . print_r($response, TRUE), Zend_Log::WARN);
 			return FALSE;
 		}
 
@@ -1527,7 +1561,7 @@ class Billrun_Util {
 		if (!is_string($regex)) {
 			return false;
 		}
-		return !(@preg_match($regex, null) === false);
+		return !(@preg_match($regex, '') === false);
 	}
 
 	public static function getCompanyName() {
@@ -2202,14 +2236,14 @@ class Billrun_Util {
 				}
 				switch($ruleKey) {
 					case '$push' :
-								static::setIn( $mainArr, $srcFieldKey, array_merge(static::getIn($secArr, $srcFieldKey, null),
-																					static::getIn($mainArr,$srcFieldKey, null))
+								static::setIn( $mainArr, $srcFieldKey, array_merge(static::getIn($secArr, $srcFieldKey, null) ?? [],
+																					static::getIn($mainArr,$srcFieldKey, null) ?? [])
 											);
 						break;
 					case '$addToSet' :
-						static::setIn( $mainArr, $srcFieldKey, array_merge(@array_udiff(	static::getIn($secArr, $srcFieldKey, null),
-																						static::getIn($mainArr,$srcFieldKey, null),function($a,$b) {return strcmp(md5(json_encode($a)),md5(json_encode($b)));}),
-																		static::getIn($mainArr,$srcFieldKey, null))
+						static::setIn( $mainArr, $srcFieldKey, array_merge(@array_udiff(	static::getIn($secArr, $srcFieldKey, null) ?? [],
+																						static::getIn($mainArr,$srcFieldKey, null) ?? [],function($a,$b) {return strcmp(md5(json_encode($a)),md5(json_encode($b)));}),
+																		static::getIn($mainArr,$srcFieldKey, null) ?? [])
 									);
 						break;
 					case '$mergeArrayByRules' :
