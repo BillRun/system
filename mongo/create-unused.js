@@ -1,3 +1,4 @@
+// file not in use since version 6.0.0
 // create base db for BillRun
 // this script is deprecated since version 5.25.0, please use application/controllers/Action/Dbinit.php
 

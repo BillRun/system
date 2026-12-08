@@ -1,3 +1,4 @@
+// file not in use since version 6.0.0
 // script to enable sharding on the billing collections
 // if you're updating this file please also update script.js -> sharding/mongos section
 var _dbName = db.getName();
