@@ -178,10 +178,10 @@ class BatchResponseFilesTest extends \Codeception\Test\Unit
         $files = [];
         foreach (Billrun_Factory::db()->logCollection()->query(['source' => 'custom_payment_files', 'batch_id' => $batchId])->cursor() as $fileLog) {
             $payments = [];
-            foreach (Billrun_Factory::db()->billsCollection()->query(['dir' => 'fc', 'log_stamp' => $fileLog->get('stamp')])->cursor()->sort(['txid' => 1]) as $payment) {
-                $this->assertSame($batchId, $payment->get('batch_id'));
-                $this->assertTrue($payment->get('waiting_for_confirmation'), 'a generated payment is expected to wait for confirmation');
-                $payments[] = $payment->get('txid');
+            foreach (Billrun_Bill_Payment::queryPayments(['dir' => 'fc', 'log_stamp' => $fileLog->get('stamp')], ['txid' => 1]) as $payment) {
+                $this->assertSame($batchId, $payment['batch_id'] ?? null);
+                $this->assertTrue($payment['waiting_for_confirmation'] ?? null, 'a generated payment is expected to wait for confirmation');
+                $payments[] = $payment['txid'];
             }
             $files[] = ['stamp' => $fileLog->get('stamp'), 'batch_id' => $batchId, 'payments' => $payments];
         }
@@ -230,7 +230,7 @@ class BatchResponseFilesTest extends \Codeception\Test\Unit
     // -------------------------------------------------------------------------
 
     protected function getPayment($txid) {
-        $payment = Billrun_Factory::db()->billsCollection()->query(['txid' => $txid, 'dir' => 'fc', 'rejection' => ['$ne' => true]])->cursor()->current();
+        $payment = Billrun_Bill_Payment::queryPayments(['txid' => $txid, 'dir' => 'fc', 'rejection' => ['$ne' => true]]);
         $this->assertFalse($payment->isEmpty(), 'payment ' . $txid . ' was not found');
         return $payment->getRawData();
     }

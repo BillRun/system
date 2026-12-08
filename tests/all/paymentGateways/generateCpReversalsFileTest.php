@@ -545,11 +545,9 @@ class generateCpReversalsFileTest extends \Codeception\Test\Unit
         $batchStamp = current($batchLogs)['stamp'];
         $this->assertCount(2, $this->getCpfLogs(['batch_id' => $batchStamp]));
         // confirm the payments of both files, so they are reversible
-        Billrun_Factory::db()->billsCollection()->update(
-            ['batch_id' => $batchStamp],
-            ['$set' => ['waiting_for_confirmation' => false, 'confirmation_time' => new Mongodloid_Date()]],
-            ['multiple' => true]
-        );
+        foreach ($this->getCpfLogs(['batch_id' => $batchStamp]) as $fileLog) {
+            Billrun_Generator_PaymentGateway_Custom_TransactionsRequest::handlePendingPayments($fileLog['stamp'], Billrun_Generator_PaymentGateway_Custom_TransactionsRequest::APPROVE_PENDING_PAYMENTS);
+        }
 
         $this->sendGenerateReversalsCommand($batchStamp);
         $this->cli->seeInShellOutput(Billrun_Generator_PaymentGateway_Custom_TransactionsRequest::getBatchLogNotAllowedMessage($batchStamp));
@@ -623,9 +621,7 @@ class generateCpReversalsFileTest extends \Codeception\Test\Unit
                 'cancelled' => true,
             ]);
             $cancellations = [];
-            foreach (Billrun_Factory::db()->billsCollection()->query(['cancel' => $originalTxid])->cursor() as $cancellation) {
-                $cancellations[] = $cancellation->getRawData();
-            }
+            $cancellations = Billrun_Bill_Payment::queryPayments(['cancel' => $originalTxid]);
             $this->assertCount(1, $cancellations, 'payment ' . $originalTxid . ' must be reversed exactly once');
             $this->assertSame($batchLog['stamp'], $cancellations[0]['batch_id'], 'the cancellation must carry the batch_id of the reversals run');
             $this->assertContains($cancellations[0]['log_stamp'], array_column($fileLogs, 'stamp'), 'the cancellation must point to its own reversals file');
