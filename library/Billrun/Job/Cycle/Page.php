@@ -83,7 +83,7 @@ class Billrun_Job_Cycle_Page extends Billrun_Job_Cycle {
 		if ($this->invoicing_day) {
 			$query['invoicing_day'] = $this->invoicing_day;
 		}
-		if (count($this->data) == 0) {
+		if (empty($this->data)) {
 			// update zero_pages in billing_cycle and check if completed
 			Billrun_Factory::log("Job cycle page number " . $this->page_number . " generated 0 accounts");
 			
