@@ -546,7 +546,7 @@ class generateCpReversalsFileTest extends \Codeception\Test\Unit
         $this->assertCount(2, $this->getCpfLogs(['batch_id' => $batchStamp]));
         // confirm the payments of both files, so they are reversible
         foreach ($this->getCpfLogs(['batch_id' => $batchStamp]) as $fileLog) {
-            Billrun_Generator_PaymentGateway_Custom_TransactionsRequest::handlePendingPayments($fileLog['stamp'], Billrun_Generator_PaymentGateway_Custom_TransactionsRequest::APPROVE_PENDING_PAYMENTS);
+            $this->tester->approvePendingPayments($fileLog['stamp']);
         }
 
         $this->sendGenerateReversalsCommand($batchStamp);
