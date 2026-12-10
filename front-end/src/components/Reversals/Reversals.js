@@ -39,6 +39,7 @@ import {
   selectedPaymentGatewaySelector,
 } from '@/selectors/paymentFilesSelectors';
 import { getFieldName } from '@/common/Util';
+import './Reversals.scss';
 
 class Reversals extends Component {
   static propTypes = {
@@ -846,6 +847,7 @@ class Reversals extends Component {
         show={showCreateModal}
         onHide={this.requestCloseCreateModal}
         size="lg"
+        dialogClassName="reversals-modal"
       >
         <div className="modal-header">
           <button
