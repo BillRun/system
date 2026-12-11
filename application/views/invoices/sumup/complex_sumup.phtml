@@ -20,7 +20,7 @@
 				<td class='qty'><?php echo $aggregated['count']; ?></td>
 				<td class='rate'><?php echo  number_format( (!empty($aggregated['rate']) ? $aggregated['rate'] : $aggregated['amount']),2) ; ?></td>
 				<td class='span small-text'><?php echo  $aggregated['span']; ?></td>
-				<td class='amount'><?php echo $this->currencySymbol() . number_format($aggregated['amount'], 2); ?></td>
+				<td class='amount'><?php echo number_format($aggregated['amount'], 2); ?></td>
 			</tr>
 		<?php } ?>
 			
@@ -35,7 +35,7 @@
 			<?php if (empty($data->get('totals')[$key]) || in_array($key,$this->flat_line_types)) { continue; } ?>
 			<tr class="<?php echo ( $endKey === $key ? 'last' : '') ?>">
 				<td colspan="4"><?php echo Generator_Translations::stranslate(getDefInvi18nSlug($title), [], $title); ?></td>
-				<td><?php echo $this->currencySymbol() . number_format($data->get('totals')[$key]['before_vat'], 2); ?></td>
+				<td><?php echo number_format($data->get('totals')[$key]['before_vat'], 2); ?></td>
 			</tr>
 		<?php } ?>			
 		
@@ -43,7 +43,7 @@
 		
 		<tr class="total subtotal">
 			<td colspan="4"><?php echo Generator_Translations::stranslate('DEF_INV_SUBTOTAL');?></td>
-			<td><?php echo $this->currencySymbol() . number_format($data->get('totals')['before_vat'], 2); ?></td>
+			<td><?php echo number_format($data->get('totals')['before_vat'], 2); ?></td>
 		</tr>		
 		
 		<?php echo $this->render($this->tax_template,array('data' => $data->get('totals'), 'col_count' => 5)); ?>
@@ -51,7 +51,7 @@
 		<?php if (!empty($invoice_display_options['past_balance']) && $data->get('totals')['past_balance']['after_vat'] < -0.005) { ?>
 			<tr class="total">
 				<td colspan="4"><?php echo Generator_Translations::stranslate('DEF_INV_PAST_BALANCE_REIMBURSEMENTS');?></td>
-				<td><?php echo $this->currencySymbol() . number_format($data->get('totals')['past_balance']['after_vat'], 2); ?></td>
+				<td><?php echo number_format($data->get('totals')['past_balance']['after_vat'], 2); ?></td>
 			</tr>
 		<?php } ?>
 		<tr class="grand-total">
