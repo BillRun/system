@@ -30,7 +30,10 @@ class Billrun_Plans_Charge_Arrears_Month extends Billrun_Plans_Charge_Base {
 
 		$charges = array();
 		foreach ($this->price as $tariff) {
-			$price = $this->getTariffForMonthCover($tariff, $this->startOffset, $this->endOffset ,$this->activation);
+			// mid-month cycle offsets are already in cycle days
+			$price = $this->getCycleLength() ?
+				$this->getTariffForMonthCover($this->getTariffInCycleDays($tariff), $this->startOffset, $this->endOffset) :
+				$this->getTariffForMonthCover($tariff, $this->startOffset, $this->endOffset, $this->activation);
 			if (!empty($price)) {
 				$prorationData = $this->getProrationData($price);
 				$charges[] = array_merge( [	'value' => $price['price'] * $quantity,
@@ -69,6 +72,26 @@ class Billrun_Plans_Charge_Arrears_Month extends Billrun_Plans_Charge_Base {
 			return null;
 		}
 		return $this->cycle->days();
+	}
+
+	/**
+	 * Mid-month cycle: move the tariff months to the offset of the day they start on
+	 */
+	protected function getTariffInCycleDays($tariff) {
+		$activation = $this->proratedStart ? $this->activation : Billrun_Billingcycle::getBillrunStartTimeByDate(date(Billrun_Base::base_dateformat, $this->activation));
+		$cycleStart = new DateTime(date(Billrun_Base::base_dateformat, $this->cycle->start()));
+		foreach (['from', 'to'] as $edge) {
+			if (empty($tariff[$edge]) || Billrun_Plan::isValueUnlimited($tariff[$edge]) || floor($tariff[$edge]) != $tariff[$edge]) {
+				continue;
+			}
+			// activation + months, on the last day of the month if it is shorter (31/12 + 2 months = 28/02)
+			$changeDate = new DateTime(date(Billrun_Base::base_dateformat, $activation));
+			$day = $changeDate->format('j');
+			$changeDate->modify('first day of +' . $tariff[$edge] . ' month');
+			$changeDate->setDate($changeDate->format('Y'), $changeDate->format('n'), min($day, $changeDate->format('t')));
+			$tariff[$edge] = $this->startOffset + $cycleStart->diff($changeDate)->format('%r%a') / $this->getCycleLength();
+		}
+		return $tariff;
 	}
 
 	/**

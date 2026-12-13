@@ -42,10 +42,17 @@ class Billrun_Plans_Charge_Arrears_Notprorated_Month extends Billrun_Plans_Charg
 	 * Get the price of the current plan.
 	 */
 	protected function setMonthlyCover() {
+		if ($this->getCycleLength()) {
+			// mid-month cycle: whole cycles since the cycle the activation is in (activation before the cycle start day is in the previous month cycle)
+			$cycleStart = $this->cycle->start();
+			$this->startOffset = (date('Y', $cycleStart) - date('Y', $this->activation)) * 12 + date('n', $cycleStart) - date('n', $this->activation) + (date('j', $this->activation) < date('j', $cycleStart) ? 1 : 0);
+			$this->endOffset = $this->startOffset + 1;
+			return;
+		}
 		$formatActivation = date('Y-m-01', $this->activation);
 		$formatStart = date(Billrun_Base::base_dateformat, strtotime('-1 day', $this->cycle->start()));
 		$formatEnd = date(Billrun_Base::base_dateformat,  $this->cycle->end() - 1 );
-		$this->startOffset = Billrun_Utils_Time::getMonthsDiff($formatActivation, $formatStart, $this->getCycleLength());
-		$this->endOffset = Billrun_Utils_Time::getMonthsDiff($formatActivation, $formatEnd, $this->getCycleLength());
+		$this->startOffset = Billrun_Utils_Time::getMonthsDiff($formatActivation, $formatStart);
+		$this->endOffset = Billrun_Utils_Time::getMonthsDiff($formatActivation, $formatEnd);
 	}
 }
