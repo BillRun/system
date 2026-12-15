@@ -202,6 +202,14 @@ class Zend_Auth_Adapter_MongoDb implements Zend_Auth_Adapter_Interface {
 	public function authenticate() {
 		$this->_authenticateSetup();
 
+		// the identity goes into the query as-is: only a plain string is allowed, so an array
+		// (e.g. ['$ne' => '']) can't inject query operators
+		if (!is_string($this->_identity) || !is_string($this->_credential)) {
+			$this->_authenticateResultInfo['code'] = Zend_Auth_Result::FAILURE_IDENTITY_NOT_FOUND;
+			$this->_authenticateResultInfo['messages'][] = 'A record with the supplied identity could not be found.';
+			return $this->_authenticateCreateAuthResult();
+		}
+
 		$count = $this->_collection->count(array(
 			$this->_identityKeyPath => $this->_identity
 		));
