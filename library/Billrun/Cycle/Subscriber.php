@@ -569,6 +569,7 @@ class Billrun_Cycle_Subscriber extends Billrun_Cycle_Common {
 	 * @todo: Rewrite this function better
 	 */
 	protected function buildSubAggregator(array $current, $endTime) {
+		usort($current, function($a, $b){ return ($a['from']->sec ?? $a['from']) - ($b['from']->sec ?? $b['from']); });
 		$servicesAggregatorData = array();
 
 		$subscriberPlans = array();

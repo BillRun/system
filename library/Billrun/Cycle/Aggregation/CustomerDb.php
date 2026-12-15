@@ -47,7 +47,9 @@ class Billrun_Cycle_Aggregation_CustomerDb {
 			if(!in_array($revision['aid'],$this->exclusionQuery)) {
 				$revStamp = @Billrun_Util::generateArrayStamp($revision, $customIDFields);
 				if(empty($retResults[$revStamp])) {
-					$retResults[$revStamp] = [];
+					$retResults[$revStamp] = ['from' => $revision['from']];
+				} elseif (isset($revision['from']) && $revision['from'] < $retResults[$revStamp]['from']) {
+					$retResults[$revStamp]['from'] = $revision['from'];
 				}
 				//If the invoice aggregation  is  not a onetime invoice  then  added  the required subscriber plan details
 				if(empty($this->generalOptions['is_onetime_invoice'])) {
@@ -85,11 +87,6 @@ class Billrun_Cycle_Aggregation_CustomerDb {
 			}
 		}
 
-		usort($retResults, function($a, $b) {
-			$fromA = $a['from'] ?? 0;
-			$fromB = $b['from'] ?? 0;
-			return $fromA <=> $fromB;
-		});
 		return ["data" => array_map(function($item){ return new Mongodloid_Entity($item);}, array_values($retResults)), "options" => Billrun_Factory::config()->getConfigValue("customer.aggregator.options", [])];
 	}
 
