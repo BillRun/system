@@ -85,17 +85,18 @@ class FlatMidMonthProrationTest extends \Codeception\Test\Unit {
 	}
 
 	/**
-	 * activation month (november, 30 days) is shorter than the cycle (31 days): the tier still changes on 20/01
+	 * the tariff months are cycles: 25/30 of the activation cycle (20/11 - 14/12) + 1 cycle (15/12 - 14/01) = 1.8333,
+	 * so 2 cycles end after 1/6 of the 15/01 - 14/02 cycle
 	 */
-	public function testPriceTierActivationMonthShorterThanTheCycle() {
+	public function testPriceTierCountsCycles() {
 		$charges = $this->getTierCharges('2025-11-20', '2026-01-15', '2026-02-15');
 		$this->assertCount(2, $charges);
-		$this->assertEqualsWithDelta(50 * 5 / 31, $charges[0]['value'], 0.000001);
-		$this->assertEqualsWithDelta(100 * 26 / 31, $charges[1]['value'], 0.000001);
+		$this->assertEqualsWithDelta(50 / 6, $charges[0]['value'], 0.000001);
+		$this->assertEqualsWithDelta(100 * 5 / 6, $charges[1]['value'], 0.000001);
 	}
 
 	/**
-	 * the tier changes exactly on the cycle start (15/01) - full cycle of the second tier
+	 * activated on the cycle start day - the tier changes exactly on the cycle start (15/01)
 	 */
 	public function testPriceTierChangesOnTheCycleStart() {
 		$charges = $this->getTierCharges('2025-11-15', '2026-01-15', '2026-02-15');
@@ -103,13 +104,30 @@ class FlatMidMonthProrationTest extends \Codeception\Test\Unit {
 	}
 
 	/**
-	 * 31/12 + 2 months is on the last day of february (28/02): 13 days of 50 and 15 days of 100
+	 * the fraction of the activation cycle is by its own length (31 days), not by the current cycle (28 days):
+	 * 1/31 (31/12) + 1 cycle (15/01 - 14/02), the remaining 30/31 is charged in the 15/02 - 14/03 cycle
 	 */
-	public function testPriceTierChangesOnTheLastDayOfAShortMonth() {
-		$charges = $this->getTierCharges('2025-12-31', '2026-02-15', '2026-03-15');
+	public function testPriceTierActivationCycleFractionByItsOwnLength() {
+		$charges = $this->getTierCharges('2026-01-14', '2026-02-15', '2026-03-15');
 		$this->assertCount(2, $charges);
-		$this->assertEqualsWithDelta(50 * 13 / 28, $charges[0]['value'], 0.000001);
-		$this->assertEqualsWithDelta(100 * 15 / 28, $charges[1]['value'], 0.000001);
+		$this->assertEqualsWithDelta(50 * 30 / 31, $charges[0]['value'], 0.000001);
+		$this->assertEqualsWithDelta(100 / 31, $charges[1]['value'], 0.000001);
+	}
+
+	/**
+	 * the line dates of a tier change and of a deactivation inside a mid-month cycle
+	 */
+	public function testPriceTierAndDeactivationDates() {
+		$plan = [
+			'cycle' => new FlatMidMonthProrationTestCycle('2026-10-15', '2026-11-15'),
+			'price' => [['from' => 0, 'to' => 2, 'price' => 50], ['from' => 2, 'to' => 'UNLIMITED', 'price' => 100]],
+			'start' => strtotime('2026-08-20'),
+			'end' => strtotime('2026-11-05'),
+		];
+		$charges = (new Billrun_Plans_Charge_Arrears_Month($plan))->getPrice();
+		$this->assertEquals(strtotime('2026-10-20') - 1, $charges[0]['end_date']->sec);
+		$this->assertEquals(strtotime('2026-10-20'), $charges[1]['start_date']->sec);
+		$this->assertEqualsWithDelta(100 * 16 / 31, $charges[1]['value'], 0.000001);
 	}
 
 	/**

@@ -43,9 +43,9 @@ class Billrun_Plans_Charge_Arrears_Notprorated_Month extends Billrun_Plans_Charg
 	 */
 	protected function setMonthlyCover() {
 		if ($this->getCycleLength()) {
-			// mid-month cycle: whole cycles since the cycle the activation is in (activation before the cycle start day is in the previous month cycle)
-			$cycleStart = $this->cycle->start();
-			$this->startOffset = (date('Y', $cycleStart) - date('Y', $this->activation)) * 12 + date('n', $cycleStart) - date('n', $this->activation) + (date('j', $this->activation) < date('j', $cycleStart) ? 1 : 0);
+			// mid-month cycle: whole cycles since the cycle the activation is in
+			$activationCycleStart = $this->getCycleStartOf(new DateTime(date(Billrun_Base::base_dateformat, $this->activation)));
+			$this->startOffset = $this->getCyclesDiff($activationCycleStart, new DateTime(date(Billrun_Base::base_dateformat, $this->cycle->start())));
 			$this->endOffset = $this->startOffset + 1;
 			return;
 		}
