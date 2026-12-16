@@ -199,9 +199,10 @@ class Models_Action_Get extends Models_Action {
 	protected function prepareProjection() {
 		if (isset($this->request['project'])) {
 			if (is_array($this->request['project'])) {
-				$project = $this->request['project'];
+				// from a query string, project[aid]=1 arrives as ['aid' => '1'], with a string '1', not the integer 1.
+				$project = array_map(fn($v) => is_numeric($v) ? (int) $v : $v, $this->request['project']);
 			} else {
-				$project = (array) json_decode($this->request['project'] ?? [], true);
+				$project = (array) json_decode($this->request['project'], true);
 			}
 			$this->revisionInfoRequested = !empty($project['revision_info']);
 			unset($project['revision_info']);
