@@ -55,6 +55,19 @@ public function __construct() {
       $this->runCycle($options);
   }
 
+  /**
+   * generate the invoices (HTML + PDF) of a cycle that already ran, from the saved billrun documents -
+   * same as "--generate --type invoice_export --stamp <stamp> accounts=<aids>"
+   *
+   * @param string $stamp the billrun key
+   * @param array $aids the accounts to generate the invoices for (empty - all the accounts of the cycle)
+   */
+  public function generateInvoices($stamp, $aids = []) {
+      $generator = \Billrun_Generator::getInstance(['type' => 'invoice_export', 'stamp' => $stamp, 'accounts' => $aids]);
+      $generator->load();
+      $generator->generate();
+  }
+
 public function confirmInvoices($options = []) {
    $command = 'php public/index.php --env container --generate --type billrunToBill';
    
