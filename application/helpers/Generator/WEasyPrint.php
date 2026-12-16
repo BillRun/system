@@ -104,7 +104,7 @@ class Generator_WEasyPrint extends Generator_WkPdf {
 	 * @param mixed             $lines
 	 */
 	public function generateAccountInvoices($account, $lines = FALSE) {
-		$account = $this->reconstructBillrunObject($account);
+		$account->setRawData(Billrun_Billrun::attachSubscribersData($account->getRawData()));
 		Billrun_Factory::dispatcher()->trigger('beforeGeneratorEntity', array($this, &$account, &$lines));
 		$this->applySubscriberDetailsLimit($account);
 
