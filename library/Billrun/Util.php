@@ -1632,6 +1632,17 @@ class Billrun_Util {
 	public static function IsIntegerValue($value) {
 		return is_numeric($value) && ($value == intval($value));
 	}
+
+	/**
+	 * strict positive integer check: an int or a digits-only string, greater than zero
+	 * (unlike IsIntegerValue, rejects negatives, fractions, "12.0", "1e3" and booleans)
+	 *
+	 * @param mixed $value
+	 * @return boolean
+	 */
+	public static function isPositiveIntegerValue($value) {
+		return (is_int($value) || is_string($value)) && preg_match('/^[0-9]+$/', (string) $value) && intval($value) > 0;
+	}
 	
 	public static function IsUnixTimestampValue($value) {
 		return is_numeric($value) && $value > strtotime('-30 years') &&  $value < strtotime('+30 years');

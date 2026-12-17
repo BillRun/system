@@ -196,6 +196,15 @@ class Models_Subscribers extends Models_Entity {
 	}
 
 	/**
+	 * the id field the entity may be created with when external identifiers are accepted
+	 *
+	 * @return string
+	 */
+	protected function getExternalIdentifierFieldName() {
+		return $this->getKeyField();
+	}
+
+	/**
 	 * move from date of entity including change the previous entity to field
 	 * 
 	 * @return boolean true on success else false
