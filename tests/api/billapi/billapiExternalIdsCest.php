@@ -62,6 +62,29 @@ class billapiExternalIdsCest
         $I->dontSeeInCollection('subscribers', ['firstname' => $marker]);
     }
 
+    public function testCreateAccountWithFloatAidFails(ApiTester $I)
+    {
+        $this->acceptExternalIds($I);
+        $marker = $this->marker();
+
+        $this->createAccount($I, $marker, ['aid' => 1.5]);
+
+        $this->seeCreateFailed($I, 'Invalid aid: 1.5, must be a positive integer');
+        $I->dontSeeInCollection('subscribers', ['firstname' => $marker]);
+    }
+
+        public function testCreateAccountWithNegativeAidFails(ApiTester $I)
+    {
+        $this->acceptExternalIds($I);
+        $marker = $this->marker();
+
+        $this->createAccount($I, $marker, ['aid' => -1]);
+
+        $this->seeCreateFailed($I, 'Invalid aid: -1, must be a positive integer');
+        $I->dontSeeInCollection('subscribers', ['firstname' => $marker]);
+    }
+
+
     public function testCreateAccountWithExistingAidFails(ApiTester $I)
     {
         // an account that got its aid from the system, before external ids were accepted
