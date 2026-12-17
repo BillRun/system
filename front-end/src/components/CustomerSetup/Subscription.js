@@ -13,7 +13,8 @@ import Field from '@/components/Field';
 import { EntityRevisionDetails, EntityFields } from '../Entity';
 import { DiscountPopup } from '@/components/Discount';
 import PlaysSelector from '../Plays/PlaysSelector';
-import { discountFieldsSelector } from '@/selectors/settingsSelector';
+import ExternalIdField from './ExternalIdField';
+import { discountFieldsSelector, isExternalIdsAcceptedSelector } from '@/selectors/settingsSelector';
 import { showFormModal, setFormModalError, showConfirmModal } from '@/actions/guiStateActions/pageActions';
 import { validateEntity } from '@/actions/discountsActions';
 import {
@@ -45,6 +46,7 @@ class Subscription extends Component {
     clearRevisions: PropTypes.func.isRequired,
     clearList: PropTypes.func.isRequired,
     getSubscription: PropTypes.func.isRequired,
+    isExternalIdsAccepted: PropTypes.bool,
   }
 
   static defaultProps = {
@@ -55,6 +57,7 @@ class Subscription extends Component {
     discountFields: Immutable.List(),
     allPlans: Immutable.List(),
     allServices: Immutable.List(),
+    isExternalIdsAccepted: false,
   }
 
   constructor(props) {
@@ -428,15 +431,28 @@ class Subscription extends Component {
     );
   }
 
+  onChangeSid = (value) => {
+    this.updateSubscriptionField(['sid'], value);
+  }
+
   renderSystemFields = (editable) => {
     const { subscription } = this.state;
-    const { mode } = this.props;
+    const { mode, isExternalIdsAccepted } = this.props;
     const plansOptions = this.getAvailablePlans().toJS();
     const servicesOptions = this.getAvailableServices().toJS();
     const services = subscription.get('services', Immutable.List()) || Immutable.List();
     const servicesList = Immutable.Set(services.map(service => service.get('name', ''))).join(',');
     const plan = subscription.get('plan', '');
-    return ([(
+    // the ID can be set only on create, it cannot change afterwards
+    const externalIdField = (editable && mode === 'create' && isExternalIdsAccepted) ? [(
+      <ExternalIdField
+        key="external-sid"
+        label="Subscriber ID"
+        value={subscription.get('sid')}
+        onChange={this.onChangeSid}
+      />
+    )] : [];
+    return ([...externalIdField, (
       <PlaysSelector key="plays-selector"
         entity={subscription}
         editable={editable && mode === 'create'}
@@ -636,6 +652,7 @@ const mapStateToProps = (state, props) => {
   const mode = (!subscription || !getItemId(subscription, false)) ? 'create' : getItemMode(subscription);
   return ({
     discountFields: discountFieldsSelector(state, props),
+    isExternalIdsAccepted: isExternalIdsAcceptedSelector(state, props),
     revisions,
     mode,
   });
