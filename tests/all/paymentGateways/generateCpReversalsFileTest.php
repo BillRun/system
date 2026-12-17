@@ -539,17 +539,15 @@ class generateCpReversalsFileTest extends \Codeception\Test\Unit
         $this->overrideTestGatewayGenerators(['max_records' => 1]);
         $this->setRelevantData();
         $second = $this->seedAdditionalAccountWithBill();
-        $this->sendGenerateRequestFileApi();
+        $this->sendGenerateRequestFileCommand();
         $batchLogs = $this->getCpfLogs(['is_batch_log' => true]);
         $this->assertCount(1, $batchLogs, 'the request run was expected to split to a batch');
         $batchStamp = current($batchLogs)['stamp'];
         $this->assertCount(2, $this->getCpfLogs(['batch_id' => $batchStamp]));
         // confirm the payments of both files, so they are reversible
-        Billrun_Factory::db()->billsCollection()->update(
-            ['batch_id' => $batchStamp],
-            ['$set' => ['waiting_for_confirmation' => false, 'confirmation_time' => new Mongodloid_Date()]],
-            ['multiple' => true]
-        );
+        foreach ($this->getCpfLogs(['batch_id' => $batchStamp]) as $fileLog) {
+            $this->tester->approvePendingPayments($fileLog['stamp']);
+        }
 
         $this->sendGenerateReversalsCommand($batchStamp);
         $this->cli->seeInShellOutput(Billrun_Generator_PaymentGateway_Custom_TransactionsRequest::getBatchLogNotAllowedMessage($batchStamp));
@@ -588,7 +586,7 @@ class generateCpReversalsFileTest extends \Codeception\Test\Unit
         $this->setRelevantData();
         $second = $this->seedAdditionalAccountWithBill(20);
         $third = $this->seedAdditionalAccountWithBill(30);
-        $this->sendGenerateRequestFileApi();
+        $this->sendGenerateRequestFileCommand();
         $this->captureGeneratedLogStamp();
         $this->assertNotEmpty($this->generated_log_stamp, 'the request file was not generated');
         $this->confirmGeneratedBills();
@@ -623,24 +621,13 @@ class generateCpReversalsFileTest extends \Codeception\Test\Unit
                 'cancelled' => true,
             ]);
             $cancellations = [];
-            foreach (Billrun_Factory::db()->billsCollection()->query(['cancel' => $originalTxid])->cursor() as $cancellation) {
-                $cancellations[] = $cancellation->getRawData();
-            }
+            $cancellations = Billrun_Bill_Payment::queryPayments(['cancel' => $originalTxid]);
             $this->assertCount(1, $cancellations, 'payment ' . $originalTxid . ' must be reversed exactly once');
             $this->assertSame($batchLog['stamp'], $cancellations[0]['batch_id'], 'the cancellation must carry the batch_id of the reversals run');
             $this->assertContains($cancellations[0]['log_stamp'], array_column($fileLogs, 'stamp'), 'the cancellation must point to its own reversals file');
             $cancellationLogStamps[] = $cancellations[0]['log_stamp'];
         }
         $this->assertCount(3, array_unique($cancellationLogStamps), 'one cancellation in every reversals file');
-    }
-
-    /**
-     * Generate the request file through the API the UI uses
-     * (custompaymentgateway/generateTransactionsRequestFile). The API starts the
-     * generation in the background - the helper waits for it to finish.
-     */
-    protected function sendGenerateRequestFileApi() {
-        return $this->tester->sendGenerateRequestFileApi(self::TEST_GATEWAY, self::TEST_REQUEST_FILE_TYPE);
     }
 
     /**

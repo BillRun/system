@@ -170,7 +170,7 @@ class BatchResponseFilesTest extends \Codeception\Test\Unit
             ])['entity'];
             $this->tester->payApi(['aid' => $account['aid'], 'amount' => $amount, 'dir' => 'tc']);
         }
-        $this->tester->sendGenerateRequestFileApi(self::TEST_GATEWAY, self::TEST_REQUEST_FILE_TYPE);
+        $this->tester->sendGenerateRequestFileCommand($this->cli, self::TEST_GATEWAY, self::TEST_REQUEST_FILE_TYPE);
 
         $batchLog = Billrun_Factory::db()->logCollection()->query(['source' => 'custom_payment_files', 'is_batch_log' => true])->cursor()->current();
         $this->assertFalse($batchLog->isEmpty(), 'the request run was expected to split to a batch');
@@ -178,10 +178,10 @@ class BatchResponseFilesTest extends \Codeception\Test\Unit
         $files = [];
         foreach (Billrun_Factory::db()->logCollection()->query(['source' => 'custom_payment_files', 'batch_id' => $batchId])->cursor() as $fileLog) {
             $payments = [];
-            foreach (Billrun_Factory::db()->billsCollection()->query(['dir' => 'fc', 'log_stamp' => $fileLog->get('stamp')])->cursor()->sort(['txid' => 1]) as $payment) {
-                $this->assertSame($batchId, $payment->get('batch_id'));
-                $this->assertTrue($payment->get('waiting_for_confirmation'), 'a generated payment is expected to wait for confirmation');
-                $payments[] = $payment->get('txid');
+            foreach (Billrun_Bill_Payment::queryPayments(['dir' => 'fc', 'log_stamp' => $fileLog->get('stamp')], ['txid' => 1]) as $payment) {
+                $this->assertSame($batchId, $payment['batch_id'] ?? null);
+                $this->assertTrue($payment['waiting_for_confirmation'] ?? null, 'a generated payment is expected to wait for confirmation');
+                $payments[] = $payment['txid'];
             }
             $files[] = ['stamp' => $fileLog->get('stamp'), 'batch_id' => $batchId, 'payments' => $payments];
         }
@@ -230,9 +230,9 @@ class BatchResponseFilesTest extends \Codeception\Test\Unit
     // -------------------------------------------------------------------------
 
     protected function getPayment($txid) {
-        $payment = Billrun_Factory::db()->billsCollection()->query(['txid' => $txid, 'dir' => 'fc', 'rejection' => ['$ne' => true]])->cursor()->current();
-        $this->assertFalse($payment->isEmpty(), 'payment ' . $txid . ' was not found');
-        return $payment->getRawData();
+        $payments = Billrun_Bill_Payment::queryPayments(['txid' => $txid, 'dir' => 'fc', 'rejection' => ['$ne' => true]]);
+        $this->assertNotEmpty($payments, 'payment ' . $txid . ' was not found');
+        return $payments[0];
     }
 
     protected function assertPaymentWaiting($txid) {

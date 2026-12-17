@@ -52,6 +52,16 @@ class All extends \Codeception\Module
         return $cli;
     }
 
+    /**
+     * Approve all the payments of a transactions request file that are still waiting for
+     * confirmation - the same run the approvePendingPayments API starts.
+     *
+     * @param string $logStamp - the stamp of the transactions request file's log (of a file, not of a batch)
+     */
+    public function approvePendingPayments($logStamp) {
+        \Billrun_Generator_PaymentGateway_Custom_TransactionsRequest::handlePendingPayments($logStamp, \Billrun_Generator_PaymentGateway_Custom_TransactionsRequest::APPROVE_PENDING_PAYMENTS);
+    }
+
     public static function cleanDB(){
         $collections = [
             'subscribersCollection',
