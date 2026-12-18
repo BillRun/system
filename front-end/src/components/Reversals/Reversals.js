@@ -23,6 +23,7 @@ import EntityList from '@/components/EntityList';
 import Field from '@/components/Field';
 import { getSettings } from '@/actions/settingsActions';
 import { gotEntity } from '@/actions/entityActions';
+import { setListPage } from '@/actions/entityListActions';
 import {
   setPageTitle,
   showConfirmModal,
@@ -128,6 +129,10 @@ class Reversals extends Component {
   };
 
   openTransactions = (file) => {
+    this.props.dispatch(
+      setListPage('reversal_candidate_bills', 0)
+    );
+
     this.setState({
       modalView: 'transactions',
       selectedFile: file,
