@@ -178,6 +178,7 @@ class AccountInvoicesAction extends ApiAction {
 		}
 		$retValue = array();
 		foreach ($invoices as $key => $invoice) {
+			$invoice = Billrun_Billrun::attachSubscribersData($invoice);
 			if(empty($invoice['subs'])) {
 				continue;
 			}

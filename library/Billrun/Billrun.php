@@ -276,6 +276,64 @@ class Billrun_Billrun {
 	}
 
 	/**
+	 * Attaches the subscribers data (kept in the billrun_subs and billrun_grouping collections)
+	 * to a billrun document that was loaded from the billrun collection.
+	 *
+	 * @param array $billrunData raw billrun document
+	 * @return array the billrun document including its "subs"
+	 */
+	public static function attachSubscribersData($billrunData) {
+		if (isset($billrunData['subs'])) {
+			return $billrunData;
+		}
+		$billrun_subs_coll = Billrun_Factory::db()->billrun_subsCollection();
+		$billrun_grouping_coll = Billrun_Factory::db()->billrun_groupingCollection();
+
+		$subsQuery = ['aid' => $billrunData['aid'], 'key' => $billrunData['billrun_key']];
+
+		$subscribers = [];
+		foreach ($billrun_subs_coll->query($subsQuery)->cursor() as $subObject) {
+			$subscribers[] = $subObject->getRawData();
+		}
+
+		$subscribersMap = [];
+		foreach ($subscribers as &$subscriber) {
+			unset($subscriber['_id']);
+			$subscribersMap[$subscriber['sid']] = &$subscriber;
+		}
+
+		$groupingQuery = ['aid' => $billrunData['aid'], 'billrun_key' => $billrunData['billrun_key']];
+
+		$groupingData = [];
+		foreach ($billrun_grouping_coll->query($groupingQuery)->cursor() as $groupObject) {
+			$groupingData[] = $groupObject->getRawData();
+		}
+
+		foreach ($groupingData as $groupItem) {
+			if (isset($subscribersMap[$groupItem['sid']])) {
+				$subscriberRef = &$subscribersMap[$groupItem['sid']];
+
+				if (!isset($subscriberRef['totals'])) {
+					$subscriberRef['totals'] = [];
+				}
+				if (!isset($subscriberRef['totals']['grouping'])) {
+					$subscriberRef['totals']['grouping'] = [];
+				}
+
+				unset($groupItem['_id']);
+				unset($groupItem['sid']);
+				unset($groupItem['billrun_key']);
+				unset($groupItem['aid']);
+
+				$subscriberRef['totals']['grouping'][] = $groupItem;
+			}
+		}
+
+		$billrunData['subs'] = $subscribers;
+		return $billrunData;
+	}
+
+	/**
 	 * Get an empty billrun account entry structure.
 	 * @param int $aid the account id of the billrun document
 	 * @param string $billrun_key the billrun key of the billrun document
