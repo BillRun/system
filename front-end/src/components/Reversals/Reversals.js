@@ -23,6 +23,7 @@ import EntityList from '@/components/EntityList';
 import Field from '@/components/Field';
 import { getSettings } from '@/actions/settingsActions';
 import { gotEntity } from '@/actions/entityActions';
+import { setListPage } from '@/actions/entityListActions';
 import {
   setPageTitle,
   showConfirmModal,
@@ -39,6 +40,7 @@ import {
   selectedPaymentGatewaySelector,
 } from '@/selectors/paymentFilesSelectors';
 import { getFieldName } from '@/common/Util';
+import './Reversals.scss';
 
 class Reversals extends Component {
   static propTypes = {
@@ -127,6 +129,10 @@ class Reversals extends Component {
   };
 
   openTransactions = (file) => {
+    this.props.dispatch(
+      setListPage('reversal_candidate_bills', 0)
+    );
+
     this.setState({
       modalView: 'transactions',
       selectedFile: file,
@@ -846,6 +852,7 @@ class Reversals extends Component {
         show={showCreateModal}
         onHide={this.requestCloseCreateModal}
         size="lg"
+        dialogClassName="reversals-modal"
       >
         <div className="modal-header">
           <button
