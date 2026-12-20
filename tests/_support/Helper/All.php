@@ -35,6 +35,24 @@ class All extends \Codeception\Module
     }
 
     /**
+     * Run the CLI `--send_file` command (re-send of files whose upload did not finish)
+     * on the provided Cli module instance. Returns the same Cli so callers can chain
+     * assertions (e.g. seeInShellOutput) against the captured output.
+     *
+     * @param string $type the files source, e.g. payment_gateways
+     * @param string $name the sender name under that type, e.g. the payment gateway name
+     * @param string|null $fileName send only this file
+     */
+    public function sendSendFileCommand(Cli $cli, $type, $name, $fileName = null) {
+        $command = 'php public/index.php --env container --send_file --type ' . $type . ' name=' . $name;
+        if (!empty($fileName)) {
+            $command .= ' file_name=' . $fileName;
+        }
+        $cli->runShellCommand($command);
+        return $cli;
+    }
+
+    /**
      * Approve all the payments of a transactions request file that are still waiting for
      * confirmation - the same run the approvePendingPayments API starts.
      *
