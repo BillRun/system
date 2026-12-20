@@ -444,53 +444,7 @@ class ConfigModel {
 		}
 		return $wasAccepted && !Billrun_Factory::config()->isExternalIdsAccepted($config);
 	}
-
-	/**
-	 * move the aid / sid counter (shared by accounts and subscribers) up to the max aid / sid
-	 * in the system, so generated ids will not collide with external ids accepted before
-	 */
-	protected function syncSubscribersCounter() {
-		$subscribersColl = Billrun_Factory::db()->subscribersCollection();
-		$maxId = 0;
-		// one covered index walk per field ({aid: 1} / sparse {sid: 1}): no type filter and only the field projected,
-		// so each reads a single index key. a single query cannot walk two indexes (an aggregate $max is a collection scan).
-		// the max aid over all revisions is safe: subscriber revisions carry their account's aid
-		foreach (array('aid', 'sid') as $field) {
-			$entity = $subscribersColl->query(array($field => array('$gt' => 0)))->cursor()
-				->fields(array($field => 1, '_id' => 0))->setReadPreference('RP_PRIMARY')->sort(array($field => -1))->limit(1)->current();
-			if (!$entity->isEmpty()) {
-				$maxId = max($maxId, intval($entity->get($field)));
-			}
-		}
-		$countersColl = Billrun_Factory::db()->countersCollection();
-		$collName = $subscribersColl->getName();
-		$lastCounter = $countersColl->query(array('coll' => $collName))->cursor()->setReadPreference('RP_PRIMARY')->sort(array('seq' => -1))->limit(1)->current();
-		$lastSeq = $lastCounter->isEmpty() ? 0 : intval($lastCounter->get('seq'));
-		if ($maxId <= $lastSeq) {
-			return;
-		}
-		Billrun_Factory::log("Updating {$collName} counter from {$lastSeq} to max aid/sid {$maxId}", Zend_Log::INFO);
-		// the counter is behind max id, so the init id is the inserted seq (a parallel generated id moves it to the next free seq)
-		$seq = $subscribersColl->createAutoInc(null, $maxId);
-		Billrun_Factory::log("{$collName} counter updated to {$seq}", Zend_Log::INFO);
-	}
 		
-	/**
-	 * the accept external ids flag exists only in internal subscribers mode - it is removed on
-	 * any other mode, without a counter update
-	 *
-	 * @param array $config the config to save
-	 * @param boolean $wasAccepted the flag before the change
-	 * @return boolean true when the flag was turned off, so the subscribers counter must be updated
-	 */
-	protected function updateExternalIdsSetting(&$config, $wasAccepted) {
-		if (!Billrun_Factory::config()->isInternalSubscribersMode($config)) {
-			unset($config['subscribers']['accept_external_ids']);
-			return false;
-		}
-		return $wasAccepted && !Billrun_Factory::config()->isExternalIdsAccepted($config);
-	}
-
 	/**
 	 * move the aid / sid counter (shared by accounts and subscribers) up to the max aid / sid
 	 * in the system, so generated ids will not collide with external ids accepted before
