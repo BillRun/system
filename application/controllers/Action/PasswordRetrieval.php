@@ -22,8 +22,9 @@ class PasswordRetrievalAction extends ApiAction {
 	public function execute() {
 		$request = $this->getRequest();
 		$email = $request->get('email');
-		$user = Billrun_Factory::db()->usersCollection()->query(array('username' => $email))->cursor()->current();
-		if (!$user->isEmpty()) {
+		// only a plain string may reach the query, so request input can't inject query operators (e.g. email[$ne]=)
+		$user = is_string($email) && $email !== '' ? Billrun_Factory::db()->usersCollection()->query(array('username' => $email))->cursor()->current() : null;
+		if ($user && !$user->isEmpty()) {
 			$id = $user->getRawData()['_id']->{'$id'};
 			$action = $request->get('action');
 			if ($action == 'sendForm') {

@@ -1,5 +1,6 @@
 self.__precacheManifest = (self.__precacheManifest || []).concat([
   {
+<<<<<<<< HEAD:public/precache-manifest.c8c6ece48a6f2aa1bc8883397cb95a4a.js
     "revision": "a062827342d100ea971acb6a8e61ab4a",
     "url": "/index.html"
   },
@@ -14,22 +15,43 @@ self.__precacheManifest = (self.__precacheManifest || []).concat([
   {
     "revision": "51dc1f5696d3408eea2c",
     "url": "/static/js/2.fda627ed.chunk.js"
+========
+    "revision": "cec164331aecb1ffe0ca7cbcd6b89f46",
+    "url": "/index.html"
   },
   {
-    "revision": "5fee5bc184906a67a2bc",
-    "url": "/static/js/3.8f68e788.chunk.js"
+    "revision": "b7a8710df827af282e53",
+    "url": "/static/css/2.da7176fa.chunk.css"
   },
   {
-    "revision": "1d4b8c1dda9e8f01142d",
-    "url": "/static/js/4.953801f8.chunk.js"
+    "revision": "89933000613859d321e5",
+    "url": "/static/css/main.81acea34.chunk.css"
   },
   {
+    "revision": "b7a8710df827af282e53",
+    "url": "/static/js/2.24efe480.chunk.js"
+>>>>>>>> master:public/precache-manifest.0861ae4730f447fd56b6f5ac8d71727b.js
+  },
+  {
+    "revision": "c7bbdf027aedb98ccc8e",
+    "url": "/static/js/3.6456b537.chunk.js"
+  },
+  {
+    "revision": "9f4ef45b0a7f44cdc7f1",
+    "url": "/static/js/4.680f8bd3.chunk.js"
+  },
+  {
+<<<<<<<< HEAD:public/precache-manifest.c8c6ece48a6f2aa1bc8883397cb95a4a.js
     "revision": "9519344733f6ec5181eb",
     "url": "/static/js/main.5dcd308f.chunk.js"
+========
+    "revision": "89933000613859d321e5",
+    "url": "/static/js/main.698e0906.chunk.js"
+>>>>>>>> master:public/precache-manifest.0861ae4730f447fd56b6f5ac8d71727b.js
   },
   {
-    "revision": "0aa5abbd0c6fd99cd590",
-    "url": "/static/js/runtime~main.f50a5a42.js"
+    "revision": "b58a05acf7b159382074",
+    "url": "/static/js/runtime~main.4ede80d1.js"
   },
   {
     "revision": "1f38670a7d7ae21d3c7e2099513f5114",

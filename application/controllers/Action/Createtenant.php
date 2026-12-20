@@ -257,6 +257,10 @@ class CreatetenantAction extends ApiAction {
 	protected function createTenantDbUser() {
 		Billrun_Factory::log('Create Tenant - Creating DB user for tenant', Zend_Log::INFO);
 
+		if ($this->isAtlas()) {
+			return $this->createAtlasDbUser();
+		}
+
 		$adminDb = Billrun_Factory::admindb();
 		if (empty($adminDb)) {
 			$this->desc = 'Cannot connect with admin credentials to create tenant DB user';
@@ -275,7 +279,96 @@ class CreatetenantAction extends ApiAction {
 		return true;
 	}
 
+	/**
+	 * Whether tenants are created on MongoDB Atlas (create_tenant.atlas.project_id is set).
+	 *
+	 * @return boolean
+	 */
+	protected function isAtlas() {
+		return !empty(Billrun_Factory::config()->getConfigValue('create_tenant.atlas.project_id'));
+	}
+
+	/**
+	 * Create the tenant's MongoDB user through the Atlas Admin API.
+	 * Atlas users live in the admin database and cannot be created with the createUser command.
+	 *
+	 * @return boolean
+	 */
+	protected function createAtlasDbUser() {
+		$atlas = Billrun_Factory::config()->getConfigValue('create_tenant.atlas');
+		$role = Billrun_Factory::config()->getConfigValue('create_tenant.db_permissions', 'readWrite');
+		$http = new GuzzleHttp\Client([
+			'base_uri' => Billrun_Factory::config()->getConfigValue('create_tenant.atlas.api_url', 'https://cloud.mongodb.com'),
+			'timeout' => Billrun_Factory::config()->getConfigValue('create_tenant.atlas.api_timeout', 30),
+		]);
+
+		try {
+			$http->post('/api/atlas/v2/groups/' . $atlas['project_id'] . '/databaseUsers', [
+				'headers' => [
+					'Authorization' => 'Bearer ' . $this->getAtlasToken($http, $atlas),
+					'Accept' => 'application/vnd.atlas.2023-01-01+json',
+				],
+				'json' => [
+					'databaseName' => 'admin',
+					'username' => $this->db_user,
+					'password' => $this->db_pass,
+					'roles' => [['roleName' => $role, 'databaseName' => $this->db_name]],
+				],
+			]);
+		} catch (Exception $e) {
+			$this->desc = 'Failed to create tenant DB user in Atlas: ' . $e->getMessage();
+			return false;
+		}
+
+		return true;
+	}
+
+	/**
+	 * Get an Atlas API access token, cached because Atlas limits how many tokens can be issued.
+	 *
+	 * @param GuzzleHttp\Client $http
+	 * @param array $atlas the create_tenant.atlas config
+	 *
+	 * @return string
+	 */
+	protected function getAtlasToken($http, $atlas) {
+		$cache = Billrun_Factory::cache();
+		if ($cache && ($token = $cache->get('atlas_token', 'createtenant'))) {
+			return $token;
+		}
+
+		$response = $http->post('/api/oauth/token', [
+			'auth' => [$atlas['client_id'], $atlas['client_secret']],
+			'form_params' => ['grant_type' => 'client_credentials'],
+		]);
+		$token = json_decode($response->getBody(), true)['access_token'];
+
+		if ($cache) {
+			$cache->set('atlas_token', $token, 'createtenant', 2700); // the token lives 1 hour
+		}
+		return $token;
+	}
+
+	/**
+	 * Connect to the new tenant DB on Atlas with the admin credentials: the tenant's
+	 * own user takes a while to become active, and sharding needs the admin anyway.
+	 *
+	 * @return boolean
+	 */
+	protected function connectToAtlasDb() {
+		// connections are cached per host, so drop the calling tenant's one to log in as admin
+		Billrun_Connection::clearInstances();
+		$options = Billrun_Factory::config()->getConfigValue('admindb');
+		$options['name'] = $this->db_name;
+		$this->db = Billrun_Factory::db($options);
+		return !empty($this->db);
+	}
+
 	protected function connectToDb() {
+		if ($this->isAtlas()) {
+			return $this->connectToAtlasDb();
+		}
+
 		$options = Billrun_Factory::config()->getConfigValue('db');
 		$options['user'] = $this->db_user;
 		$options['password'] = $this->db_pass;

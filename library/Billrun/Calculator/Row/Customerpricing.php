@@ -332,14 +332,17 @@ class Billrun_Calculator_Row_Customerpricing extends Billrun_Calculator_Row {
 	public function updateBalance($rate, $plan, $usage_type, $volume) {
 		$pricingData = $this->getLinePricingData($volume, $usage_type, $rate, $plan);
 
+		$balanceCharges = array();
 		$aprice = $pricingData[$this->pricingField] ?? null;
 		if (is_numeric($aprice)) {
 			$taxCalc = $this->calculator->getTaxCalculator();
-			if ($taxCalc && method_exists($taxCalc, 'getRowTaxData')) {
-				$lineForTax = array_merge($this->row->getRawData(), $pricingData);
-				$taxData = $taxCalc->getRowTaxData($lineForTax);
-				if ($taxData !== false) {
-					$pricingData['final_charge'] = $aprice + ($taxData['total_amount'] ?? 0);
+			if ($taxCalc) {
+				// the balance gets the charges after tax and rounding, the line itself is taxed after pricing
+				$lineForTax = array_diff_key(array_merge($this->row->getRawData(), $pricingData), array_flip(array('tax_data', 'final_charge', 'before_rounding')));
+				$taxedLine = $taxCalc->updateRow($lineForTax);
+				if ($taxedLine !== false) {
+					$pricingData['final_charge'] = $taxedLine['final_charge'];
+					$balanceCharges = array($this->pricingField => $taxedLine['aprice'], 'final_charge' => $taxedLine['final_charge']);
 				}
 			}
 		}
@@ -360,7 +363,7 @@ class Billrun_Calculator_Row_Customerpricing extends Billrun_Calculator_Row {
 			if (($crashedPricingData = $this->getTx($this->row['stamp'], $this->balance)) !== FALSE) {
 				return $crashedPricingData;
 			}
-			$balancePricingData = $pricingData;
+			$balancePricingData = array_merge($pricingData, $balanceCharges);
 			unset($balancePricingData['arategroups']);
 			Billrun_Factory::log("Updating balance " . $balance_id . " of subscriber " . $this->row['sid'], Zend_Log::DEBUG);
 			$notInGroupVolume = $balancePricingData['out_group'] ?? ($balancePricingData['over_group'] ?? 0);
@@ -383,7 +386,7 @@ class Billrun_Calculator_Row_Customerpricing extends Billrun_Calculator_Row {
 			if (isset($updatedPricingData)) {
 				$balancePricingData = array_diff_key($updatedPricingData, array('arategroups' => 'val')); // clone issue
 			} else {
-				$balancePricingData = array_diff_key($pricingData, array('arategroups' => 'val')); // clone issue
+				$balancePricingData = array_diff_key(array_merge($pricingData, $balanceCharges), array('arategroups' => 'val')); // clone issue
 			}
 			$pricingData['arategroups'] = $pricingData['arategroups'];
 			$arategroups = array(); // will used to flat the structure of pricingData['arategroups'] item
