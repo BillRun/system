@@ -41,9 +41,10 @@ services:
             - ./billrun-php85/composer.lock:/billrun/composer.lock:ro
         healthcheck:
             test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/9000"]
-            interval: 20s
+            interval: 3s
             timeout: 3s
-            retries: 4
+            retries: 5
+            start_period: 180s
         command: sh -c "composer install && php-fpm"
 
     mongodb:
