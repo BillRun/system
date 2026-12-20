@@ -248,7 +248,8 @@ class Billrun_Generator_PaymentGateway_Xml {
             . DIRECTORY_SEPARATOR . 'xsd';
         $xsdPath = $xsdDir . DIRECTORY_SEPARATOR . $this->xsd_file_name;
         if (!is_file($xsdPath)) {
-            $this->xsd_validation_errors[] = 'XSD file not found at ' . $xsdPath . ' - skipping validation of file ' . $this->file_name;
+            $this->xsd_validation_failed = true;
+            $this->xsd_validation_errors[] = 'XSD file not found at ' . $xsdPath . ' - cannot validate file ' . $this->file_name;
             return;
         }
         libxml_use_internal_errors(true);
@@ -269,7 +270,7 @@ class Billrun_Generator_PaymentGateway_Xml {
 
     /**
      * Whether the generated file failed the XSD validation (a missing XSD file
-     * only skips the validation - it is reported as an error, not as a failure).
+     * counts as a failure - the file cannot be validated, so it is not sent).
      *
      * @return bool
      */

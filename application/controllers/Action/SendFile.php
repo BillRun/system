@@ -29,13 +29,13 @@ class Send_fileAction extends Action_Base {
 			'stamp' => true,
 		);
 
-		if (($options = $this->_controller->getInstanceOptions($possibleOptions)) === FALSE) {
+		if (($options = $this->getController()->getInstanceOptions($possibleOptions)) === FALSE) {
 			return;
 		}
 
-		$this->_controller->addOutput("Loading files sender..");
+		$this->getController()->addOutput("Loading files sender..");
 
-		$extraParams = $this->_controller->getParameters();
+		$extraParams = $this->getController()->getParameters();
 		if (!empty($extraParams)) {
 			$options = array_merge($extraParams, $options);
 		}
@@ -45,7 +45,7 @@ class Send_fileAction extends Action_Base {
 			$send_model = new SendFileModel($options, $extraParams);
 			$sender_details = $send_model->getSenderDetails();
 			if (!$sender_details) {
-				$this->_controller->addOutput('Something went wrong while building the sender. Nothing was sent.');
+				$this->getController()->addOutput('Something went wrong while building the sender. Nothing was sent.');
 				return false;
 			}
 			$this->export_name = $options['name'];
@@ -62,36 +62,36 @@ class Send_fileAction extends Action_Base {
 			}
 
 			foreach ($send_model->connections as $connection) {
-				$this->_controller->addOutput("Move to sender {$connection['name']} - start");
+				$this->getController()->addOutput("Move to sender {$connection['name']} - start");
 				$sender = Billrun_Sender::getInstance($connection);
 				if (!$sender) {
-					$this->_controller->addOutput("Cannot get sender. details: " . print_R($connection, 1));
+					$this->getController()->addOutput("Cannot get sender. details: " . print_R($connection, 1));
 					return;
 				}
-				$this->_controller->addOutput("Sender loaded");
-				$this->_controller->addOutput("Starting to send the files. This action can take a while...");
+				$this->getController()->addOutput("Sender loaded");
+				$this->getController()->addOutput("Starting to send the files. This action can take a while...");
 				foreach ($send_model->log_documents as $file_log) {
 					if (!empty($file_log['path'])) {
-						$this->_controller->addOutput("Trying to send : " . $file_log['file_name'] . ", logged with stamp : " . $file_log['stamp']);
-						$this->_controller->addOutput("Local file path: " . $file_log['path']);
+						$this->getController()->addOutput("Trying to send : " . $file_log['file_name'] . ", logged with stamp : " . $file_log['stamp']);
+						$this->getController()->addOutput("Local file path: " . $file_log['path']);
 						if (!$sender->send($file_log['path'])) {
-							$this->_controller->addOutput("Move to sender {$connection['name']} - failed!");
+							$this->getController()->addOutput("Move to sender {$connection['name']} - failed!");
 							continue;
 						} else {
-							$this->_controller->addOutput("Move to sender {$connection['name']} - done");
-							$this->_controller->addOutput("Updating log document with the export time..");
+							$this->getController()->addOutput("Move to sender {$connection['name']} - done");
+							$this->getController()->addOutput("Updating log document with the export time..");
 							$send_model->updateDbLogRecord($file_log);
 						}
 					} else {
-						$this->_controller->addOutput("Missing file's path in the log document, stamp: " . $file_log['stamp']);
-						$this->_controller->addOutput("Moving on..");
+						$this->getController()->addOutput("Missing file's path in the log document, stamp: " . $file_log['stamp']);
+						$this->getController()->addOutput("Moving on..");
 						continue;
 					}
 				}
 			}
 		} catch (Exception $ex) {
-			$this->_controller->addOutput($ex->getMessage());
-			$this->_controller->addOutput('Something went wrong while building the sender. Nothing was sent.');
+			$this->getController()->addOutput($ex->getMessage());
+			$this->getController()->addOutput('Something went wrong while building the sender. Nothing was sent.');
 			return;
 		} finally {
 				if ($lockAcquiredByThisProcess && !$this->release($exportLockId)) {
@@ -99,7 +99,7 @@ class Send_fileAction extends Action_Base {
 			}
 		}
 
-		$this->_controller->addOutput("Finished sending.");
+		$this->getController()->addOutput("Finished sending.");
 	}
 
 }
