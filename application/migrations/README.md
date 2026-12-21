@@ -112,6 +112,64 @@ before invoking `run()`.
 | `$this->log($msg)` | Print a status line to CLI output. |
 | `$this->addFieldToConfig(&$conf, $entity, $fieldDef)` | Idempotent append-by-`field_name` into `$conf[$entity]['fields']`. |
 | `$this->removeFieldFromConfig(&$conf, $entity, $names)` | Remove fields by `field_name` from `$conf[$entity]['fields']`. |
+| `$this->skip($reason)` | Stop this migration without recording it; the next migration runs. See **Skip and abort**. |
+| `$this->abort($reason)` | Stop this migration and the whole run with an error. See **Skip and abort**. |
+| `$this->getEnv()` | Deployment environment, lower-cased (`dev`, `uat`, `preprod`, `prod`...). See **Environment**. |
+| `$this->isEnv($envs)` | Whether `getEnv()` is one of `$envs` (string or array), ignoring case, `-`, `_` and spaces. |
+
+## Skip and abort
+
+Both throw out of `run()`, so nothing after the call runs. In both cases the
+config changes the migration made to `$this->lastConfig` are discarded and
+its task code is **not** recorded, so it runs again on the next invocation.
+Writes already made to collections are not undone, so call them before
+writing.
+
+| | `skip($reason)` | `abort($reason)` |
+|---|---|---|
+| Meaning | Not now, nothing is wrong (not this environment, data not there yet) | Something is wrong, a person must look |
+| Output | `<TASK>: skipped: <reason>` | `<TASK>: <reason>`, also written to the log as ALERT |
+| Later migrations | Run | Do not run |
+| Earlier migrations of this run | Saved | Saved |
+| Command | Ends normally | Ends with an error (the `Billrun_Migration_Exception_Abort` is re-thrown), so a container start with `DB_INIT=1` fails |
+
+```php
+public function run() {
+    if (!$this->isEnv('prod')) {
+        $this->skip('runs only in prod, this is ' . $this->getEnv());
+    }
+    $type = $this->lastConfig['subscribers']['subscriber']['type'] ?? 'db';
+    if ($type !== 'db') {
+        $this->abort("subscribers are of type $type, expected db");
+    }
+    // ...
+}
+```
+
+Any other exception thrown from `run()` still stops the run without saving
+the config (earlier migrations of the same run are not recorded either).
+Prefer `abort()` for expected failures.
+
+## Environment
+
+`getEnv()` returns the deployment environment, so a migration can act only
+in some of them. `APPLICATION_ENV` cannot be used for this: it selects the
+`conf/<env>.ini` file, and container deployments run every environment with
+`--env container`. So the environment comes from the `BILLRUN_ENV`
+environment variable, which the deployment sets, for example in the helm
+values:
+
+```yaml
+extraEnv:
+  - name: BILLRUN_ENV
+    value: "prod"
+```
+
+or in docker compose (`environment: - BILLRUN_ENV=prod`). Without it,
+`getEnv()` falls back to `APPLICATION_ENV` (e.g. `container`), so a
+migration limited to `prod` is skipped where `BILLRUN_ENV` is not set.
+Set it in the app, worker and cronjob containers alike, as any of them can
+run `--dbmigrate`.
 
 ## Sharding
 
@@ -163,10 +221,10 @@ which is persisted with the new config revision. Subsequent invocations
 skip any migration whose code is already there, so `--dbmigrate` is safe to
 re-run on every container boot.
 
-If `run()` throws, the task code is **not** recorded - the migration will
-be retried on the next invocation. Migrations that mutate documents
-piecewise should therefore be resumable, or wrap their work in a way that
-either commits everything or nothing.
+If `run()` throws (including `skip()` and `abort()`), the task code is
+**not** recorded - the migration will be retried on the next invocation.
+Migrations that mutate documents piecewise should therefore be resumable,
+or wrap their work in a way that either commits everything or nothing.
 
 ## Authoring a new migration
 

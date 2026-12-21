@@ -51,7 +51,15 @@ class DbmigrateModel {
 			return false;
 		}
 
-		$this->applyMigrations($db, $controller, $basePath);
+		try {
+			$this->applyMigrations($db, $controller, $basePath);
+		} catch (Billrun_Migration_Exception_Abort $e) {
+			// Keep what the migrations before the aborted one did (runOnce
+			// already dropped the aborted one's config changes), then fail.
+			$this->saveConfig($db);
+			$this->log($controller, 'DB data migrations aborted: ' . $e->getMessage());
+			throw $e;
+		}
 		$this->saveConfig($db);
 		$this->log($controller, 'DB data migrations done.');
 		return true;
@@ -172,9 +180,16 @@ class DbmigrateModel {
 	 * Guard a callback so it runs at most once per task code across migration
 	 * runs. The task code is recorded in lastConfig.past_migration_tasks.
 	 *
+	 * When the callback skips (Billrun_Migration_Exception_Skip) or aborts
+	 * (Billrun_Migration_Exception_Abort), the config changes it made are
+	 * discarded and the task code is not recorded. A skip is swallowed so the
+	 * next migration runs; an abort is re-thrown to stop the run.
+	 *
 	 * @param string   $taskCode e.g. 'BRCD-1443' - must end in -<digits>
 	 * @param callable $callback no-arg callable performing the migration
 	 * @param mixed    $controller optional controller for addOutput
+	 * @return bool true if the callback ran and was recorded
+	 * @throws Billrun_Migration_Exception_Abort
 	 */
 	public function runOnce($taskCode, callable $callback, $controller = null) {
 		if (!isset($this->lastConfig['past_migration_tasks']) || !is_array($this->lastConfig['past_migration_tasks'])) {
@@ -182,15 +197,27 @@ class DbmigrateModel {
 		}
 		$taskCode = strtoupper($taskCode);
 		if (in_array($taskCode, $this->lastConfig['past_migration_tasks'], true)) {
-			return;
+			return false;
 		}
 		if (!preg_match('/.*-\d+$/', $taskCode)) {
 			$this->log($controller, 'Illegal task code ' . $taskCode);
-			return;
+			return false;
 		}
 		$this->log($controller, 'running task ' . $taskCode);
-		$callback();
+		// The migration holds lastConfig by reference: assigning the snapshot
+		// back undoes its changes in place.
+		$snapshot = $this->lastConfig;
+		try {
+			$callback();
+		} catch (Billrun_Migration_Exception_Skip $e) {
+			$this->lastConfig = $snapshot;
+			return false;
+		} catch (Billrun_Migration_Exception_Abort $e) {
+			$this->lastConfig = $snapshot;
+			throw $e;
+		}
 		$this->lastConfig['past_migration_tasks'][] = $taskCode;
+		return true;
 	}
 
 	/**
