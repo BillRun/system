@@ -12,6 +12,7 @@ import {
   parseFieldSelectOptions,
   formatSelectOptions,
   onlyLineForeignFields,
+  isValueOn,
 } from '@/common/Util';
 
 const getTaxation = (state, props) => // eslint-disable-line no-unused-vars
@@ -323,6 +324,18 @@ export const closedCycleChangesSelector = createSelector(
 export const isCustomerHierarchyEnabledSelector = createSelector(
   systemSettingsSelector,
   (system = Immutable.Map()) => system.get('enable_customer_hierarchy'),
+);
+
+const getSubscribersSettings = (state, props) => // eslint-disable-line no-unused-vars
+  state.settings.get('subscribers');
+
+export const isExternalIdsAcceptedSelector = createSelector(
+  getSubscribersSettings,
+  (subscribers = Immutable.Map()) => (subscribers
+    ? subscribers.getIn(['subscriber', 'type'], 'db') === 'db'
+      && isValueOn(subscribers.get('accept_external_ids', false))
+    : false
+  ),
 );
 
 export const billrunSelector = getBillrun;

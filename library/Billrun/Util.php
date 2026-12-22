@@ -531,7 +531,7 @@ class Billrun_Util {
 	public static function getForkUrl() {
 		$request = Yaf_Dispatcher::getInstance()->getRequest();
 		$protocol = (empty($request->getServer('HTTPS'))) ? 'http' : 'https';
-		return $protocol . '://' . $request->get('SERVER_ADDR') . '/' . $request->getBaseUri();
+		return $protocol . '://' . $request->getServer('SERVER_ADDR') . '/' . $request->getBaseUri();
 	}
 
 	/**
@@ -551,11 +551,11 @@ class Billrun_Util {
 		$forkUrl = self::getForkUrl();
 		$querystring = http_build_query($params);
 		if (!$post) {
-			$cmd = "wget -O /dev/null '" . $forkUrl . $url . "?" . $querystring .
-				"' > /dev/null & ";
+			$cmd = "wget -O /dev/null " . escapeshellarg($forkUrl . $url . "?" . $querystring) .
+				" > /dev/null & ";
 		} else {
-			$cmd = "wget -O /dev/null '" . $forkUrl . $url . "' --post-data '" . $querystring .
-				"' > /dev/null & ";
+			$cmd = "wget -O /dev/null " . escapeshellarg($forkUrl . $url) . " --post-data " . escapeshellarg($querystring) .
+				" > /dev/null & ";
 		}
 
 //		echo $cmd . "<br />" . PHP_EOL;
@@ -1632,6 +1632,17 @@ class Billrun_Util {
 	public static function IsIntegerValue($value) {
 		return is_numeric($value) && ($value == intval($value));
 	}
+
+	/**
+	 * strict positive integer check: an int or a digits-only string, greater than zero
+	 * (unlike IsIntegerValue, rejects negatives, fractions, "12.0", "1e3" and booleans)
+	 *
+	 * @param mixed $value
+	 * @return boolean
+	 */
+	public static function isPositiveIntegerValue($value) {
+		return (is_int($value) || is_string($value)) && preg_match('/^[0-9]+$/', (string) $value) && intval($value) > 0;
+	}
 	
 	public static function IsUnixTimestampValue($value) {
 		return is_numeric($value) && $value > strtotime('-30 years') &&  $value < strtotime('+30 years');
@@ -2236,14 +2247,14 @@ class Billrun_Util {
 				}
 				switch($ruleKey) {
 					case '$push' :
-								static::setIn( $mainArr, $srcFieldKey, array_merge(static::getIn($secArr, $srcFieldKey, null),
-																					static::getIn($mainArr,$srcFieldKey, null))
+								static::setIn( $mainArr, $srcFieldKey, array_merge(static::getIn($secArr, $srcFieldKey, null) ?? [],
+																					static::getIn($mainArr,$srcFieldKey, null) ?? [])
 											);
 						break;
 					case '$addToSet' :
-						static::setIn( $mainArr, $srcFieldKey, array_merge(@array_udiff(	static::getIn($secArr, $srcFieldKey, null),
-																						static::getIn($mainArr,$srcFieldKey, null),function($a,$b) {return strcmp(md5(json_encode($a)),md5(json_encode($b)));}),
-																		static::getIn($mainArr,$srcFieldKey, null))
+						static::setIn( $mainArr, $srcFieldKey, array_merge(@array_udiff(	static::getIn($secArr, $srcFieldKey, null) ?? [],
+																						static::getIn($mainArr,$srcFieldKey, null) ?? [],function($a,$b) {return strcmp(md5(json_encode($a)),md5(json_encode($b)));}),
+																		static::getIn($mainArr,$srcFieldKey, null) ?? [])
 									);
 						break;
 					case '$mergeArrayByRules' :

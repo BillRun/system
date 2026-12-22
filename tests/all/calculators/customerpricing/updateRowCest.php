@@ -120,6 +120,82 @@ class updateRowCest
         }
     }
 
+    /**
+     * Realtime granted volume on a monetary group (BRCD-5547).
+     *
+     * The realtime response of a postpaid input processor that blocks over group
+     * grants what is left in the group the line was charged from. On a monetary
+     * group the left is money - the granted volume must be the volume this money
+     * buys at the line price, not the money left itself.
+     *
+     * The monetary_group_lines of tests/_data/updaterow/realtimeGrantedVolume.php
+     * are priced one after the other on top of the updateRow fixtures, and the
+     * realtime responder runs on each priced line.
+     */
+    public function realtimeGrantedVolumeOnMonetaryGroup(ApiTester $I): void
+    {
+        $this->checkRealtimeGrantedVolume($I, 'monetary_group_lines');
+    }
+
+    /**
+     * Realtime granted volume on a usage group (BRCD-5547 regression).
+     *
+     * On a usage group the left is already volume - the realtime response must
+     * keep granting it as is (up to the granted volume cap), without converting
+     * it by the line price.
+     *
+     * Runs on the usage_group_lines of tests/_data/updaterow/realtimeGrantedVolume.php.
+     */
+    public function realtimeGrantedVolumeOnUsageGroup(ApiTester $I): void
+    {
+        $this->checkRealtimeGrantedVolume($I, 'usage_group_lines');
+    }
+
+    /**
+     * Price the lines of tests/_data/updaterow/realtimeGrantedVolume.php one after
+     * the other on top of the updateRow fixtures, and verify what is left in the
+     * group each line was charged from and the volume the realtime responder
+     * grants for it.
+     *
+     * @param string $linesKey the lines to price (key of the data file)
+     */
+    protected function checkRealtimeGrantedVolume(ApiTester $I, string $linesKey): void
+    {
+        if (is_null(self::$backup)) {
+            $this->setUpFixtures($I);
+        }
+        try {
+            $data = require self::DATA_PATH . 'realtimeGrantedVolume.php';
+            foreach ($data['fixtures'] as $collection => $documents) {
+                \Billrun_Factory::db()->{$collection . 'Collection'}()->batchInsert($this->fixDates($documents));
+            }
+            $this->resetCaches($I);
+
+            foreach ($data[$linesKey] as $index => $line) {
+                $row = $this->fixRow($line['row'], $index);
+                $stamp = $row['stamp'];
+                $row['record_type'] = 'postpay_charge_request';
+                $row['arate'] = $row['rates'][0]['rate']; // set by the rate calculator on a real line
+                \Billrun_Factory::db()->linesCollection()->insert($row, ['w' => 'majority']);
+                $pricedRow = $this->runT($stamp);
+
+                $I->assertNotEmpty($pricedRow['arategroups'] ?? [], "[$stamp] the line must be charged from a group");
+                $group = end($pricedRow['arategroups']);
+                $this->assertEqual($I, $line['left'], $group['left'] ?? null, "[$stamp] left in the group");
+
+                foreach ($line['granted'] as $cap => $granted) {
+                    $config = $data['config'];
+                    $config['realtime'][$row['usaget']]['default_values']['default'] = $cap;
+                    $response = \Billrun_ActionManagers_Realtime_Responder_Manager::getResponder(['data' => $pricedRow, 'config' => $config])->getResponse();
+                    $I->assertArrayHasKey('grantedVolume', $response, "[$stamp] granted volume must be returned (cap $cap)");
+                    $I->assertEquals($granted, $response['grantedVolume'], "[$stamp] granted volume (cap $cap)");
+                }
+            }
+        } finally {
+            $this->tearDownFixtures();
+        }
+    }
+
     // =========================================================================
     // FIXTURES
     // =========================================================================

@@ -232,6 +232,11 @@ class ConfigModel {
 	public function updateConfig($category, $data, $persist = true) {
 		$updatedData = $this->getConfig();
 		unset($updatedData['_id']);
+		$wasExternalIdsAccepted = Billrun_Factory::config()->isExternalIdsAccepted($updatedData);
+
+		if ($category === 'collection') {
+			$data = $this->removeEmptyCollectionHeaders($data);
+		}
 
 		if(empty($category)) {
 			if (!$this->updateRoot($updatedData, $data)) {
@@ -392,6 +397,7 @@ class ConfigModel {
 				return 0;
 			}
 		}
+		$syncSubscribersCounter = $this->updateExternalIdsSetting($updatedData, $wasExternalIdsAccepted);
 		if($persist){
 			$updatedData = $this->addUrt($updatedData);
 			$ret = $this->collection->insert($updatedData);
@@ -405,6 +411,9 @@ class ConfigModel {
 				}
 				// Reload timezone.
 				Billrun_Config::getInstance()->refresh();
+				if ($syncSubscribersCounter) {
+					$this->syncSubscribersCounter();
+				}
 				if ($category === 'shared_secret') {
 					// remove previous defined clientof the same secret (in case of multiple saves or name change)
 					Billrun_Factory::oauth2()->getStorage('access_token')->unsetClientDetails(null, $data['key']);
@@ -418,6 +427,52 @@ class ConfigModel {
 			return true;
 		}
 
+	}
+
+	/**
+	 * the accept external ids flag exists only in internal subscribers mode - it is removed on
+	 * any other mode, without a counter update
+	 *
+	 * @param array $config the config to save
+	 * @param boolean $wasAccepted the flag before the change
+	 * @return boolean true when the flag was turned off, so the subscribers counter must be updated
+	 */
+	protected function updateExternalIdsSetting(&$config, $wasAccepted) {
+		if (!Billrun_Factory::config()->isInternalSubscribersMode($config)) {
+			unset($config['subscribers']['accept_external_ids']);
+			return false;
+		}
+		return $wasAccepted && !Billrun_Factory::config()->isExternalIdsAccepted($config);
+	}
+		
+	/**
+	 * move the aid / sid counter (shared by accounts and subscribers) up to the max aid / sid
+	 * in the system, so generated ids will not collide with external ids accepted before
+	 */
+	protected function syncSubscribersCounter() {
+		$subscribersColl = Billrun_Factory::db()->subscribersCollection();
+		$maxId = 0;
+		// one covered index walk per field ({aid: 1} / sparse {sid: 1}): no type filter and only the field projected,
+		// so each reads a single index key. a single query cannot walk two indexes (an aggregate $max is a collection scan).
+		// the max aid over all revisions is safe: subscriber revisions carry their account's aid
+		foreach (array('aid', 'sid') as $field) {
+			$entity = $subscribersColl->query(array($field => array('$gt' => 0)))->cursor()
+				->fields(array($field => 1, '_id' => 0))->setReadPreference('RP_PRIMARY')->sort(array($field => -1))->limit(1)->current();
+			if (!$entity->isEmpty()) {
+				$maxId = max($maxId, intval($entity->get($field)));
+			}
+		}
+		$countersColl = Billrun_Factory::db()->countersCollection();
+		$collName = $subscribersColl->getName();
+		$lastCounter = $countersColl->query(array('coll' => $collName))->cursor()->setReadPreference('RP_PRIMARY')->sort(array('seq' => -1))->limit(1)->current();
+		$lastSeq = $lastCounter->isEmpty() ? 0 : intval($lastCounter->get('seq'));
+		if ($maxId <= $lastSeq) {
+			return;
+		}
+		Billrun_Factory::log("Updating {$collName} counter from {$lastSeq} to max aid/sid {$maxId}", Zend_Log::INFO);
+		// the counter is behind max id, so the init id is the inserted seq (a parallel generated id moves it to the next free seq)
+		$seq = $subscribersColl->createAutoInc(null, $maxId);
+		Billrun_Factory::log("{$collName} counter updated to {$seq}", Zend_Log::INFO);
 	}
 		
 	/**
@@ -1257,6 +1312,44 @@ class ConfigModel {
 		return strlen($str) <= $size;
 	}
 	
+	/**
+	 * removes the custom headers rows with an empty key and an empty value, and the headers list of a process
+	 * that has no other rows, so they are not saved
+	 *
+	 * @param mixed $collections collection configuration
+	 *
+	 * @return mixed
+	 */
+	protected function removeEmptyCollectionHeaders($collections) {
+		if (empty($collections['processes']) || !is_array($collections['processes'])) {
+			return $collections;
+		}
+		foreach ($collections['processes'] as &$process) {
+			if (!isset($process['settings']['change_state_headers']) || !is_array($process['settings']['change_state_headers'])) {
+				continue;
+			}
+			$headers = array_values(array_filter($process['settings']['change_state_headers'], function($row) {
+				if (!is_array($row)) {
+					return true; // kept for the validation to reject
+				}
+				foreach (['key', 'value'] as $field) {
+					$value = $row[$field] ?? '';
+					if (!is_string($value) || trim($value) !== '') {
+						return true;
+					}
+				}
+				return false;
+			}));
+			if (empty($headers)) {
+				unset($process['settings']['change_state_headers']);
+			} else {
+				$process['settings']['change_state_headers'] = $headers;
+			}
+		}
+		unset($process);
+		return $collections;
+	}
+
 	protected function validateCollection($collections) {
 		$processes = Billrun_Util::getIn($collections, 'processes', []);
 		$processes_count = count($processes);
@@ -1272,6 +1365,10 @@ class ConfigModel {
 			$settings = Billrun_Util::getIn($process, ['settings'], []);
 			if (empty($settings['change_state_method']) && !empty($settings['change_state_url'])) {
 				throw new Exception("Process #{$p_i} Settings: HTTP Method is missing");
+			}
+			$headersErrors = Billrun_CollectionSteps_Notifiers_Http::getHeadersErrors($settings['change_state_headers'] ?? []);
+			if (!empty($headersErrors)) {
+				throw new Exception("Process #{$p_i} Settings: Collection State Change " . implode(', ', $headersErrors));
 			}
 			$min_debt = Billrun_Util::getIn($settings, 'min_debt', '');
 			if (!is_numeric($min_debt) || floatval($min_debt) < 0) {
