@@ -110,6 +110,50 @@ class realtimeCommonCest
         }
     }
 
+    /**
+     * BRCD-5679 - on a postpay charge input processor that blocks over group, a request
+     * that leaves nothing to grant returns the no available balances code and announcement.
+     */
+    public function realtimeBlockOverGroupReturnsNoAvailableBalances(ApiTester $I): void
+    {
+        $blocking = ['file_type' => 'rt_common_block_over_group'] + $this->inputProcessor;
+        $blocking['realtime'] += ['block_over_group' => true, 'call' => ['default_values' => ['default' => 60]]];
+        $blocking['response']['fields'] = [
+            ['response_field_name' => 'returnCode', 'row_field_name' => 'granted_return_code'],
+            ['response_field_name' => 'grantedVolume', 'row_field_name' => ['classMethod' => 'getGrantedUnit']],
+            ['response_field_name' => 'announcement', 'row_field_name' => ['classMethod' => 'getAnnouncement']],
+        ];
+        $I->setSettings('file_types', $blocking);
+        $I->overrideConfigValue('realtime.announcement', ['default_language' => 'eng', 'languages' => ['eng' => ['CREDIT_LIMIT_REACHED' => 7201]]]);
+        $inGroup = $I->generateRate([], 'call');
+        $outOfGroup = $I->generateRate([], 'call');
+        $plan = $I->uniqueEntityKey('RT_BLOCK');
+        $I->generatePlan(['name' => $plan, 'include' => ['groups' => [$plan => [
+            'usage_types' => ['call' => ['unit' => 'seconds']], 'value' => 100, 'rates' => [$inGroup],
+            'account_shared' => false, 'account_pool' => false, 'quantity_affected' => false,
+        ]]]]);
+        $I->createAccountWithAllMandatoryCustomFields();
+        $aid = json_decode($I->grabResponse(), true)['entity']['aid'];
+        $I->generateSubscriber(['aid' => $aid, 'plan' => $plan, 'from' => '2025-01-01']);
+        $sid = json_decode($I->grabResponse(), true)['entity']['sid'];
+
+        $blocked = ['returnCode' => -1, 'grantedVolume' => 0, 'announcement' => ['announcement_number' => 7201]];
+        // rate, volume => the response (the group is 100 seconds, 60 are granted at most)
+        $cases = [
+            'the group has seconds left' => [$inGroup, 40, ['returnCode' => 1, 'grantedVolume' => 60]],
+            'less than the default grant is left' => [$inGroup, 50, ['returnCode' => 1, 'grantedVolume' => 10]],
+            'the request uses up the group' => [$inGroup, 20, $blocked],
+            'the group is used up' => [$inGroup, 5, $blocked],
+            'rate out of any group' => [$outOfGroup, 5, $blocked],
+        ];
+        foreach ($cases as $case => [$rate, $volume, $response]) {
+            $request = ['sid' => $sid, 'rate' => $rate, 'date' => date(DATE_ATOM), 'volume' => $volume];
+            $I->assertEquals($response, $I->sendRealTimeRequest($blocking['file_type'], $request), $case);
+        }
+        $I->sendRealTimeRequest($this->inputProcessor['file_type'], ['rate' => $inGroup, 'volume' => 6] + $request);
+        $I->assertReturnCode(1); // block over group is off
+    }
+
     public $inputProcessor = [
         "file_type" => "rt_common_example_realtime_1",
         "type" => "realtime",
