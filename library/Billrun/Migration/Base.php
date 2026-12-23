@@ -14,9 +14,10 @@
  * runOnce guard keyed by `getTaskCode()`, so each migration applies at most
  * once per config revision.
  *
- * Inside run(), skip() stops the migration without recording it (it runs
- * again next time) and abort() stops the whole run with an error. getEnv() /
- * isEnv() let a migration act only in some deployment environments.
+ * Inside run(), skip() and error() stop the migration without recording it
+ * (it runs again next time) and the run goes on; abort(), or any other
+ * exception, stops the whole run with an error. getEnv() / isEnv() let a
+ * migration act only in some deployment environments.
  */
 abstract class Billrun_Migration_Base {
 
@@ -117,45 +118,56 @@ abstract class Billrun_Migration_Base {
 	}
 
 	// =========================================================================
-	// Flow control: skip / abort
+	// Flow control: skip / error / abort
+	//
+	// All three stop this migration: its config changes are discarded and its
+	// task code is not recorded, so it runs again on the next invocation.
+	// Writes already made to collections are not undone, so call them before
+	// writing. The runner writes the output and log lines.
 	// =========================================================================
 
 	/**
 	 * Stop this migration without recording it, and go on with the next one.
 	 *
-	 * The config changes this migration made are discarded, and its task code
-	 * is not added to past_migration_tasks, so it runs again on the next
-	 * invocation. Use it when the migration cannot run yet but nothing is wrong
-	 * (e.g. data it waits for is not there yet, or it is not meant for this
-	 * environment). Changes already written to collections are not undone, so
-	 * call it before writing.
+	 * Use it when the migration cannot run yet but nothing is wrong (e.g. data
+	 * it waits for is not there yet, or it is not meant for this environment).
 	 *
 	 * @param string $reason why it was skipped, for the output
 	 * @throws Billrun_Migration_Exception_Skip always
 	 */
 	protected function skip($reason = '') {
-		$message = $this->getTaskCode() . ': skipped' . ($reason !== '' ? ': ' . $reason : '');
-		$this->log($message);
-		throw new Billrun_Migration_Exception_Skip($message);
+		throw new Billrun_Migration_Exception_Skip($this->getTaskCode() . ': skipped' . ($reason !== '' ? ': ' . $reason : ''));
 	}
 
 	/**
-	 * Stop this migration and the whole migration run with an error.
+	 * Fail this migration with an expected error, and go on with the next one.
 	 *
-	 * The config changes this migration made are discarded and its task code
-	 * is not recorded, so it runs again on the next invocation, once the cause
-	 * is fixed. The migrations that ran before it are saved; the ones after it
-	 * do not run. The command exits with an error. Changes already written to
-	 * collections are not undone, so check before writing.
+	 * The error is written to the output and the log (ERR), and listed at the
+	 * end of the run; the command itself ends normally. Use it when this
+	 * migration cannot be applied (e.g. data it needs is invalid) but the
+	 * migrations after it do not depend on it. Same as throwing a
+	 * Billrun_Migration_Exception_Error.
+	 *
+	 * @param string $reason what is wrong, for the output and the log
+	 * @throws Billrun_Migration_Exception_Error always
+	 */
+	protected function error($reason) {
+		throw new Billrun_Migration_Exception_Error($this->getTaskCode() . ': ' . $reason);
+	}
+
+	/**
+	 * Stop this migration and the whole migration run.
+	 *
+	 * The migrations that ran before it are saved; the ones after it do not
+	 * run. The reason is written to the output and the log (ALERT), and the
+	 * command exits with an error. Any other exception thrown from run() does
+	 * the same; abort() states that it is intended.
 	 *
 	 * @param string $reason what is wrong, for the output and the log
 	 * @throws Billrun_Migration_Exception_Abort always
 	 */
 	protected function abort($reason) {
-		$message = $this->getTaskCode() . ': ' . $reason;
-		Billrun_Factory::log($message, Zend_Log::ALERT);
-		$this->log($message);
-		throw new Billrun_Migration_Exception_Abort($message);
+		throw new Billrun_Migration_Exception_Abort($this->getTaskCode() . ': ' . $reason);
 	}
 
 	// =========================================================================

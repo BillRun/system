@@ -1,7 +1,8 @@
 <?php
 
 /**
- * Migration flow control: skip(), abort(), getEnv() / isEnv().
+ * Migration flow control: skip(), error(), abort() / unexpected exceptions,
+ * getEnv() / isEnv().
  */
 class DbmigrateFlowTest extends \Codeception\Test\Unit {
 
@@ -115,7 +116,9 @@ class DbmigrateFlowTest extends \Codeception\Test\Unit {
 	 * $GLOBALS['dbmigrate_flow_ran'] (outside lastConfig, so it shows the
 	 * migration ran even when its config changes are discarded).
 	 *
-	 * @param string[] $modes done | skip | abort, in run order
+	 * @param string[] $modes in run order: done | skip | error (expected error) |
+	 *                        abort | exception (unexpected exception) |
+	 *                        php_error (PHP engine error)
 	 * @return string the plugin root, for execute()'s $basePath
 	 */
 	protected function writeMigrations(array $modes) {
@@ -124,7 +127,14 @@ class DbmigrateFlowTest extends \Codeception\Test\Unit {
 		mkdir($dir, 0777, true);
 		foreach (array_values($modes) as $i => $mode) {
 			$code = 'RUN-' . ($i + 1);
-			$call = $mode === 'skip' ? '$this->skip("not now");' : ($mode === 'abort' ? '$this->abort("broken");' : '');
+			$call = [
+				'done' => '',
+				'skip' => '$this->skip("not now");',
+				'error' => '$this->error("bad data");',
+				'abort' => '$this->abort("broken");',
+				'exception' => 'throw new RuntimeException("boom");',
+				'php_error' => '$this->noSuchMethod();',
+			][$mode];
 			file_put_contents(sprintf('%s/20990101_%03d_%s.php', $dir, $i + 1, $code), <<<PHP
 <?php
 return new class extends Billrun_Migration_Base {
@@ -186,7 +196,7 @@ PHP
 	}
 
 	/**
-	 * Run execute() over the given modes and return [model, abort exception or null].
+	 * Run execute() over the given modes and return [model, what execute() threw or null].
 	 */
 	protected function executeRun(array $modes, array $config = []) {
 		$GLOBALS['dbmigrate_flow_ran'] = [];
@@ -195,7 +205,7 @@ PHP
 		$abort = null;
 		try {
 			$model->execute($this->createMock(Billrun_Db::class), $model, $root);
-		} catch (Billrun_Migration_Exception_Abort $e) {
+		} catch (Throwable $e) {
 			$abort = $e;
 		} finally {
 			$this->cleanTempRoots();
@@ -223,7 +233,8 @@ PHP
 		$this->assertEquals('RUN-3: broken', $abort->getMessage());
 		// saved first, then reported as aborted - never reported as done
 		$savedAt = array_search('<saved>', $model->output, true);
-		$abortedAt = array_search('DB data migrations aborted: RUN-3: broken', $model->output, true);
+		$this->assertContains('Aborting: RUN-3: broken', $model->output);
+		$abortedAt = array_search('DB data migrations aborted.', $model->output, true);
 		$this->assertNotFalse($savedAt);
 		$this->assertNotFalse($abortedAt);
 		$this->assertLessThan($abortedAt, $savedAt);
@@ -245,6 +256,71 @@ PHP
 		$this->assertEquals(['RUN-1', 'RUN-2', 'RUN-3'], $GLOBALS['dbmigrate_flow_ran']);
 		$this->assertEquals(['RUN-1', 'RUN-3'], $model->saved[0]['past_migration_tasks']);
 		$this->assertContains('DB data migrations done.', $model->output);
+	}
+
+	public function testExpectedErrorContinuesToNextMigration() {
+		list($model, $thrown) = $this->executeRun(['done', 'error', 'done']);
+		$this->assertNull($thrown, 'an expected error does not fail the command');
+		$this->assertEquals(['RUN-1', 'RUN-2', 'RUN-3'], $GLOBALS['dbmigrate_flow_ran']);
+		$this->assertEquals(['RUN-2'], $model->getFailedTasks());
+		$this->assertContains('Error: RUN-2: bad data', $model->output);
+		$this->assertContains('DB data migrations done, with errors in RUN-2 (will be retried on the next run).', $model->output);
+	}
+
+	public function testExpectedErrorIsNotRecordedAndUndoesConfig() {
+		list($model) = $this->executeRun(['done', 'error', 'done']);
+		$this->assertCount(1, $model->saved);
+		$this->assertEquals(['RUN-1', 'RUN-3'], $model->saved[0]['past_migration_tasks']);
+		$this->assertEquals(['RUN-1', 'RUN-3'], $model->saved[0]['touched_by']);
+	}
+
+	public function testExpectedErrorIsRetriedOnNextRun() {
+		list($first) = $this->executeRun(['done', 'error', 'done']);
+		list($second, $thrown) = $this->executeRun(['done', 'done', 'done'], $first->saved[0]);
+		$this->assertNull($thrown);
+		$this->assertEquals(['RUN-2'], $GLOBALS['dbmigrate_flow_ran']);
+		$this->assertEquals([], $second->getFailedTasks());
+		$this->assertEquals(['RUN-1', 'RUN-3', 'RUN-2'], $second->saved[0]['past_migration_tasks']);
+	}
+
+	public function testDirectlyThrownExpectedErrorContinues() {
+		$model = $this->newModel([]);
+		$db = $this->createMock(Billrun_Db::class);
+		$this->assertFalse($model->runOnce('TEST-1', function () {
+			throw new Billrun_Migration_Exception_Error('no task code in this message');
+		}));
+		$this->assertTrue($model->apply($this->newMigration('TEST-2', 'done'), $db));
+		$this->assertEquals(['TEST-1'], $model->getFailedTasks());
+		$this->assertEquals(['TEST-2'], $model->getConfig()['past_migration_tasks']);
+	}
+
+	/**
+	 * An unexpected exception or PHP error behaves like abort(): earlier
+	 * migrations saved, later ones not run, the original throwable re-thrown.
+	 *
+	 * @dataProvider unexpectedFailures
+	 */
+	public function testUnexpectedFailureAborts($mode, $class, $messagePart) {
+		list($model, $thrown) = $this->executeRun(['done', 'done', $mode, 'done']);
+		$this->assertInstanceOf($class, $thrown);
+		$this->assertEquals(['RUN-1', 'RUN-2', 'RUN-3'], $GLOBALS['dbmigrate_flow_ran'], 'RUN-4 must not run');
+		$this->assertCount(1, $model->saved);
+		$this->assertEquals(['RUN-1', 'RUN-2'], $model->saved[0]['past_migration_tasks']);
+		$this->assertEquals(['RUN-1', 'RUN-2'], $model->saved[0]['touched_by']);
+		$this->assertEquals([], $model->getFailedTasks());
+		$aborting = array_values(array_filter($model->output, function ($line) {
+			return strpos($line, 'Aborting: RUN-3: ') === 0;
+		}));
+		$this->assertCount(1, $aborting);
+		$this->assertStringContainsString($messagePart, $aborting[0]);
+		$this->assertNotContains('DB data migrations done.', $model->output);
+	}
+
+	public function unexpectedFailures() {
+		return [
+			'exception' => ['exception', RuntimeException::class, 'RuntimeException: boom'],
+			'php error' => ['php_error', Error::class, 'noSuchMethod'],
+		];
 	}
 
 	public function testGetEnvFromVariable() {
