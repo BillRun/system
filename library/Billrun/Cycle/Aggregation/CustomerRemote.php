@@ -41,7 +41,9 @@ class Billrun_Cycle_Aggregation_CustomerRemote {
 			if(!in_array($revision['aid'],$this->exclusionQuery)) {
 				$revStamp = @Billrun_Util::generateArrayStamp($revision, $idFields);
 				if(empty($retResults[$revStamp])) {
-					$retResults[$revStamp] = [];
+					$retResults[$revStamp] = ['from' => $revision['from']];
+				} elseif (isset($revision['from']) && $revision['from'] < $retResults[$revStamp]['from']) {
+					$retResults[$revStamp]['from'] = $revision['from'];
 				}
 				if(empty($this->generalOptions['is_onetime_invoice'])) {
 					if(!empty($revision['plan'])) {
@@ -91,8 +93,6 @@ class Billrun_Cycle_Aggregation_CustomerRemote {
 			}
 		}
 
-		usort($retResults, function($a, $b){ return @$a['from'] - @$b['from'];});
-		//usort($retResults, function($a, $b){ return $a['from']->sec - $b['from']->sec;});
 		return ["data" => array_map(function($item){ return new Mongodloid_Entity($item);}, array_values($retResults)), "options" => $result['options']];
 
 	}

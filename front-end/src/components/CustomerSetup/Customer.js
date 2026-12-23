@@ -17,7 +17,8 @@ import OfflinePayment from '@/components/Payments/OfflinePayment';
 import CyclesSelector from '@/components/Cycle/CyclesSelector';
 import Credit from '@/components/Credit/Credit';
 import SubscriptionServicesDetails from './SubscriptionElements/SubscriptionServicesDetails.js';
-import { currencySelector, paymentGatewaysSelector } from '@/selectors/settingsSelector';
+import ExternalIdField from './ExternalIdField';
+import { currencySelector, paymentGatewaysSelector, isExternalIdsAcceptedSelector } from '@/selectors/settingsSelector';
 import { getSettings } from '@/actions/settingsActions';
 import { rebalanceAccount, getCollectionDebt } from '@/actions/customerActions';
 import { showConfirmModal } from '@/actions/guiStateActions/pageActions';
@@ -49,6 +50,7 @@ class Customer extends Component {
     currency: PropTypes.string,
     payment_gateways: PropTypes.object.isRequired,
     cycles: PropTypes.instanceOf(List),
+    isExternalIdsAccepted: PropTypes.bool,
   };
 
   static defaultProps = {
@@ -60,6 +62,7 @@ class Customer extends Component {
     supportedGateways: Immutable.List(),
     payment_gateways: undefined,
     cycles: List(),
+    isExternalIdsAccepted: false,
   };
 
   static actionButtonStyle = { minWidth: 250, display: 'block' };
@@ -490,8 +493,14 @@ class Customer extends Component {
   }
 
 
+  onChangeAid = (value) => {
+    this.props.onChange(['aid'], value);
+  }
+
   render() {
-    const { customer, originalCustomer, action, allServices } = this.props;
+    const { customer, originalCustomer, action, allServices, isExternalIdsAccepted } = this.props;
+    // the ID can be set only on create, it cannot change afterwards
+    const showExternalId = action === 'create' && isExternalIdsAccepted;
     // in update mode wait for item before render edit screen
     if (action !== 'create' && typeof customer.getIn(['_id', '$id']) === 'undefined') {
       return (<div> <p>Loading...</p> </div>);
@@ -506,6 +515,13 @@ class Customer extends Component {
     return (
       <div className="Customer">
         <Form className="form-horizontal">
+          { showExternalId && (
+            <ExternalIdField
+              label="Customer ID"
+              value={customer.get('aid')}
+              onChange={this.onChangeAid}
+            />
+          )}
           <EntityFields
             entityName={['subscribers', 'account']}
             entity={customer}
@@ -515,6 +531,7 @@ class Customer extends Component {
               'issues_invoice',
               'is_payer',
               'parent_aid',
+              ...(showExternalId ? ['aid'] : []),
             ])}
             onChangeField={this.props.onChange}
             onRemoveField={this.props.onRemoveField}
@@ -568,6 +585,7 @@ const mapStateToProps = (state, props) => ({
   currency: currencySelector(state, props),
   payment_gateways: paymentGatewaysSelector(state, props),
   cycles: state.list.get('cycles_list'),
+  isExternalIdsAccepted: isExternalIdsAcceptedSelector(state, props),
 });
 
 export default withRouter(connect(mapStateToProps)(Customer));

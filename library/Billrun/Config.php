@@ -654,6 +654,33 @@ class Billrun_Config {
 	public function isMultiDayCycle() {
 		return $this->getConfigValue('billrun.multi_day_cycle', false);
 	}
+
+	/**
+	 * whether customers / subscribers are managed inside the billing (internal / db mode)
+	 *
+	 * @param array $config full config to check (e.g. a config being saved), null for the current config
+	 * @return boolean
+	 */
+	public function isInternalSubscribersMode($config = null) {
+		$type = is_null($config)
+			? $this->getConfigValue('subscribers.subscriber.type', 'db')
+			: Billrun_Util::getIn($config, 'subscribers.subscriber.type', 'db');
+		return $type === 'db';
+	}
+
+	/**
+	 * whether customers / subscribers may be created with a caller-supplied aid / sid
+	 * (subscribers.accept_external_ids, internal subscribers mode only)
+	 *
+	 * @param array $config full config to check (e.g. a config being saved), null for the current config
+	 * @return boolean
+	 */
+	public function isExternalIdsAccepted($config = null) {
+		$accepted = is_null($config)
+			? $this->getConfigValue('subscribers.accept_external_ids', false)
+			: Billrun_Util::getIn($config, 'subscribers.accept_external_ids', false);
+		return $this->isInternalSubscribersMode($config) && filter_var($accepted, FILTER_VALIDATE_BOOLEAN);
+	}
 	
 	/**
 	 * 
