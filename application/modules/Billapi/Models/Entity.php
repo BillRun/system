@@ -387,7 +387,7 @@ class Models_Entity {
 		}
 		$value = $update[$field];
 		if (!Billrun_Util::isPositiveIntegerValue($value)) {
-			throw new Billrun_Exceptions_Api(0, array(), "Invalid $field: $value, must be a positive integer");
+			throw new Billrun_Exceptions_Api(0, array(), "Invalid $field: " . json_encode($value) . ", must be a positive integer");
 		}
 		foreach (Billrun_Util::getFieldVal($config['update_parameters'], array()) as $index => $param) {
 			if ($param['name'] === $field) {

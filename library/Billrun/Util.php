@@ -1634,14 +1634,14 @@ class Billrun_Util {
 	}
 
 	/**
-	 * strict positive integer check: an int or a digits-only string, greater than zero
-	 * (unlike IsIntegerValue, rejects negatives, fractions, "12.0", "1e3" and booleans)
+	 * strict positive integer check: an int type greater than zero
+	 * (unlike IsIntegerValue, rejects numeric strings such as "12", negatives, floats and booleans)
 	 *
 	 * @param mixed $value
 	 * @return boolean
 	 */
 	public static function isPositiveIntegerValue($value) {
-		return (is_int($value) || is_string($value)) && preg_match('/^[0-9]+$/', (string) $value) && intval($value) > 0;
+		return is_int($value) && $value > 0;
 	}
 	
 	public static function IsUnixTimestampValue($value) {
