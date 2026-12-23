@@ -279,4 +279,25 @@ class Billrun_ActionManagers_Realtime_Responder_Realtime_Base extends Billrun_Ac
 		}
 	}
 
+	/**
+	 * see Billrun_ActionManagers_Realtime_Responder_Base::getResponseData
+	 * the block over group return code is set before the response fields are read from the line
+	 */
+	protected function getResponseData() {
+		$this->setBlockOverGroupReturnCode();
+		return parent::getResponseData();
+	}
+
+	/**
+	 * on postpay charge with block over group, a successful line that has nothing to grant
+	 * is returned with the no available balances code
+	 */
+	protected function setBlockOverGroupReturnCode() {
+		$returnCode = $this->row['granted_return_code'] ?? null;
+		$okCode = Billrun_Factory::config()->getConfigValue('realtime.granted_code.ok', 1);
+		if ($returnCode == $okCode && $this->requirePostpaidOverGroupBlock() && $this->getRateGroupLeft() == 0) {
+			$this->row['granted_return_code'] = Billrun_Factory::config()->getConfigValue('realtime.granted_code.no_available_balances', -1);
+		}
+	}
+
 }
