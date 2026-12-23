@@ -44,12 +44,16 @@ class Billrun_Balance_Postpaid extends Billrun_Balance {
 		$query['to'] = array('$gte' => $this->row['urt']);
 		$query['priority'] = $this->getServiceIndex();
 		
-		if ($this->isExtendedBalance()) {
+		if ($this->isExtendedBalance() || $this->isGroupBalance()) {
 			$query['service_name'] = $this->row['service_name'];
 		} else {
 			$query['service_name'] = array(
 				'$exists' => false,
 			);
+		}
+		if ($this->isGroupBalance()) { //  an account balance has no priority, so an account shared group balance does not have one as well
+			unset($query['priority']);
+			$query['group_name'] = $this->row['group_name'];
 		}
 		Billrun_Factory::dispatcher()->trigger('getBalanceLoadQuery', array(&$query, $this->row, $this));
 
@@ -71,7 +75,7 @@ class Billrun_Balance_Postpaid extends Billrun_Balance {
 			$from = $start_period = $this->row['service_start_date'];
 			$period = $this->row['balance_period'];
 			$to = strtotime((string) $this->row['balance_period'], $from);
-		} else if ($this->isAddonBalance()) {
+		} else if ($this->isAddonBalance() || $this->isGroupBalance()) {
 			$service_id = $this->row['service_id'];
 			$service_name = $this->row['service_name'];
 		} else {
@@ -118,6 +122,16 @@ class Billrun_Balance_Postpaid extends Billrun_Balance {
 	}
 
 	/**
+	 * method to check if balance is a balance of one group of one service, that is found by the names of the service and of the group.
+	 * an account shared group and a group of a service that is included in the plan use such a balance,
+	 * and not the account balance / the plan balance together with the groups of other services
+	 * @return boolean true if this is a balance of a service group, else false
+	 */
+	protected function isGroupBalance() {
+		return !empty($this->row['group_name']);
+	}
+
+	/**
 	 * Create a new balance  for a subscriber  in a given billrun
 	 * @param type $account_id the account ID  of the subscriber.
 	 * @param type $subscriber_id the subscriber ID.
@@ -148,6 +162,11 @@ class Billrun_Balance_Postpaid extends Billrun_Balance {
 		}
 		if (!is_null($service_name)) {
 			$query['service_name'] = $service_name;
+		} else {
+			$query['service_name'] = ['$exists' => false]; // not a balance of a service
+		}
+		if ($this->isGroupBalance()) {
+			$query['group_name'] = $this->row['group_name'];
 		}
 		$update = array(
 			'$setOnInsert' => $this->getEmptySubscriberEntry($from, $to, $aid, $sid, $plan, $converted_start_period, $period, $service_name, $priority),
@@ -201,6 +220,9 @@ class Billrun_Balance_Postpaid extends Billrun_Balance {
 		if (!is_null($service_name)) {
 			$ret['service_name'] = $service_name;
 		}
+		if ($this->isGroupBalance()) {
+			$ret['group_name'] = $this->row['group_name'];
+		}
 		return $ret;
 	}
 
@@ -217,7 +239,7 @@ class Billrun_Balance_Postpaid extends Billrun_Balance {
 		list($query, $update) = parent::buildBalanceUpdateQuery($pricingData, $row, $volume);
 		$balance_totals_key = $this->getBalanceTotalsKey($pricingData);
 		$currentUsage = $this->getCurrentUsage($balance_totals_key);
-		if ($this->get('sid') != 0 && !$this->isExtendedBalance() && !$this->isAddonBalance()) {
+		if ($this->get('sid') != 0 && !$this->isExtendedBalance() && !$this->isAddonBalance() && !$this->isGroupBalance()) {
 			$update['$inc']['balance.totals.' . $balance_totals_key . '.usagev'] = $this->getTotalUsagevToUpdate($pricingData, $volume);
 			$update['$inc']['balance.totals.' . $balance_totals_key . '.cost'] = $pricingData[$this->pricingField];
 			$update['$inc']['balance.totals.' . $balance_totals_key . '.count'] = 1;

@@ -377,7 +377,7 @@ class DbinitModel {
 			[
 				'coll' => 'balances',
 				'indexes' => [
-					['fields' => ['aid' => 1, 'sid' => 1, 'from' => 1, 'to' => 1, 'priority' => 1], 'params' => ['unique' => true, 'background' => true]],
+					['fields' => ['aid' => 1, 'sid' => 1, 'from' => 1, 'to' => 1, 'priority' => 1, 'service_name' => 1, 'group_name' => 1], 'params' => ['unique' => true, 'background' => true]],
 					['fields' => ['sid' => 1, 'from' => 1, 'to' => 1, 'priority' => 1], 'params' => ['background' => true]],
 					['fields' => ['to' => 1], 'params' => ['background' => true]],
 				],

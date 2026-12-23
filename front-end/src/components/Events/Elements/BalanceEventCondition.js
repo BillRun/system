@@ -7,6 +7,7 @@ import { ControlLabel, FormGroup } from '@/common/BootstrapCompat';
 import { upperCaseFirst } from 'change-case';
 import isNumber from 'is-number';
 import Field from '@/components/Field';
+import Help from '@/components/Help';
 import { WithTooltip } from '@/components/Elements';
 import UsageTypesSelector from '../../UsageTypes/UsageTypesSelector';
 import { getGroupsOptions } from '@/actions/reportsActions';
@@ -408,7 +409,7 @@ class BalanceEventCondition extends Component {
               </>
             )}
 
-            <Col sm={4} as={ControlLabel}> Groups Included:</Col>
+            <Col sm={4} as={ControlLabel}><Help contents={EventDescription.groups_included} /> Groups Included:</Col>
             <Col sm={8} className="form-inner-edit-row pr0">
               <Field
                 fieldType="select"

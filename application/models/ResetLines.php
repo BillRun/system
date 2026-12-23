@@ -48,11 +48,6 @@ class ResetLinesModel {
 	protected $balanceSubstract = [];
     protected $balanceAlreadyUpdated = [];
 
-	/**
-	 * used for rebalance multiple balances affected by the same line
-	 * @var type 
-	 */
-	protected $alreadyUpdated = [];
 	protected $balances;
 	protected $isSidLevel;
 	
@@ -841,9 +836,8 @@ class ResetLinesModel {
             $this->extendedBalanceByLine[$line['stamp']][$line['aid']][$balanceId][$group][$line['usaget']]['usage'] = $aggregatedUsage + $arategroupValue;
 			@$this->extendedBalanceUsageSubtract[$line['aid']][$balanceId][$group][$line['usaget']]['count'] += 1;
             @$this->extendedBalanceByLine[$line['stamp']][$line['aid']][$balanceId][$group][$line['usaget']]['count'] += 1;
-			$groupUsage = isset($this->balanceSubstract[$line['aid']][$line['sid']][$billrunKey]['groups'][$group][$line['usaget']]['usage']) ? $this->balanceSubstract[$line['aid']][$line['sid']][$billrunKey]['groups'][$group][$line['usaget']]['usage'] : 0;
-			$this->balanceSubstract[$line['aid']][$line['sid']][$billrunKey]['groups'][$group][$line['usaget']]['usage'] = $groupUsage + $arategroupValue;
-			@$this->balanceSubstract[$line['aid']][$line['sid']][$billrunKey]['groups'][$group][$line['usaget']]['count'] += 1;
+			Billrun_Util::increaseIn($this->balanceSubstract, [$line['aid'], $line['sid'], $billrunKey, 'balances', $balanceId, $group, $line['usaget'], 'usage'], $arategroupValue);
+			Billrun_Util::increaseIn($this->balanceSubstract, [$line['aid'], $line['sid'], $billrunKey, 'balances', $balanceId, $group, $line['usaget'], 'count'], 1);
 		}
 
 		if ($this->affectsMainBalance($line)) {
@@ -868,6 +862,7 @@ class ResetLinesModel {
 		$arategroups = $line['arategroups'] ?? [];
 		return empty($arategroups) ||
 			$this->isInMainBalance($arategroups) ||
+			!empty(array_column($arategroups, 'add_to_main_balance_totals')) || // a plan included service with a balance of its own is counted in the main balance totals
 			(isset($line['over_group']) && $line['over_group'] > 0 && isset($line['in_group']) && $line['in_group'] > 0);
 	}
 
@@ -885,7 +880,7 @@ class ResetLinesModel {
 
 		foreach ($arategroups as $arategroup) {
 			$balanceId = $arategroup['balance_ref']['$id']->{'$id'};
-			if ($this->isMainBalance($balanceId)) {
+			if ($this->isMainBalance($balanceId) || !empty($arategroup['add_to_main_balance_totals'])) {
 				$ret += $arategroup['usagev'] ?? 0;
 			}
 		}
@@ -894,7 +889,6 @@ class ResetLinesModel {
 	}
 
     protected function getRelevantBalances($balances, $balanceId, $params = array(), $invoicing_day = null) {
-		$this->alreadyUpdated = [];
 		$ret = [];
 		if ($this->isSidLevel) {
 			if (isset($params['aid']) && isset($params['sid']) && $params['sid'] != 0) {
@@ -921,12 +915,13 @@ class ResetLinesModel {
 	protected function buildUpdateBalance($balance, $volumeToSubstract, $totalsUsage = array(), $balanceCost = 0, $balanceCostWithTax = 0) {
 		$isMainBlalance = isset($balance['balance']['totals']);
 		$update = array();
+		$alreadyUpdated = []; // what was already reset in each group of this balance, as a group can have more than one usage type
 		foreach ($volumeToSubstract as $group => $usaget) {
 			foreach ($usaget as $usageType => $usagev) {
 				if (isset($balance['balance']['groups'][$group])) {
 					$usedUsage = isset($balance['balance']['groups'][$group]['usagev']) ? $balance['balance']['groups'][$group]['usagev'] : $balance['balance']['groups'][$group]['cost'];
-					$usage = min($usagev['usage'] + ($this->alreadyUpdated[$group]['usage'] ?? 0), $usedUsage);
-					$count = min($usagev['count'] + ($this->alreadyUpdated[$group]['count'] ?? 0), $balance['balance']['groups'][$group]['count']);
+					$usage = min($usagev['usage'] + ($alreadyUpdated[$group]['usage'] ?? 0), $usedUsage);
+					$count = min($usagev['count'] + ($alreadyUpdated[$group]['count'] ?? 0), $balance['balance']['groups'][$group]['count']);
 					$update['$set']['balance.groups.' . $group . '.left'] = $balance['balance']['groups'][$group]['left'] + $usage;
 					$usageToSet = $usedUsage - $usage;
 					if (isset($balance['balance']['groups'][$group]['usagev'])) {
@@ -935,8 +930,8 @@ class ResetLinesModel {
 						$update['$set']['balance.groups.' . $group . '.cost'] = $usageToSet;
 					}
 					$update['$set']['balance.groups.' . $group . '.count'] = $balance['balance']['groups'][$group]['count'] - $count;
-					$this->alreadyUpdated[$group]['usage'] = $usage;
-					$this->alreadyUpdated[$group]['count'] = $count;
+					$alreadyUpdated[$group]['usage'] = $usage;
+					$alreadyUpdated[$group]['count'] = $count;
 				}
 			}
 		}
@@ -1039,7 +1034,8 @@ class ResetLinesModel {
 						if (empty($balanceToUpdate)) {
 							continue;
 						}
-						$groups = !empty($usage['groups']) ? $usage['groups'] : array();
+						// each balance is reset by the usage that was taken from it, as another balance can hold a group of the same name
+						$groups = $usage['balances'][$balanceToUpdate['_id']->{'$id'}] ?? [];
 						$totals = !empty($usage['totals']) ? $usage['totals'] : array();
 						$cost = !empty($usage['cost']) ? $usage['cost'] : 0;
 						$costWithTax = !empty($usage['cost_with_tax']) ? $usage['cost_with_tax'] : 0;
