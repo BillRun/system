@@ -54,12 +54,18 @@ class billapiExternalIdsCest
     public function testCreateAccountWithInvalidAidFails(ApiTester $I)
     {
         $this->acceptExternalIds($I);
-        $marker = $this->marker();
+        list($freeAid) = $this->freeIds(1);
 
-        $this->createAccount($I, $marker, ['aid' => 'abc']);
+        // the aid must be of an integer type - a numeric string is rejected as well
+        foreach (['abc', (string) $freeAid] as $invalidAid) {
+            $marker = $this->marker();
 
-        $this->seeCreateFailed($I, 'Invalid aid: abc, must be a positive integer');
-        $I->dontSeeInCollection('subscribers', ['firstname' => $marker]);
+            $this->createAccount($I, $marker, ['aid' => $invalidAid]);
+
+            $this->seeCreateFailed($I, 'Invalid aid: "' . $invalidAid . '", must be a positive integer');
+            $I->dontSeeInCollection('subscribers', ['firstname' => $marker]);
+        }
+        $I->dontSeeInCollection('subscribers', ['aid' => ['$in' => [$freeAid, (string) $freeAid]]]);
     }
 
     public function testCreateAccountWithFloatAidFails(ApiTester $I)
@@ -112,7 +118,7 @@ class billapiExternalIdsCest
         $generatedIds = $this->generatedIdsCount($I);
         list($aid, $aidAsString) = $this->freeIds(2);
 
-        foreach ([$aid => $aid, $aidAsString => (string) $aidAsString] as $expectedAid => $sentAid) {
+        foreach ([$aid => $aid] as $expectedAid => $sentAid) {
             $marker = $this->marker();
             $response = $this->createAccount($I, $marker, ['aid' => $sentAid]);
 
@@ -143,12 +149,18 @@ class billapiExternalIdsCest
     public function testCreateSubscriberWithInvalidSidFails(ApiTester $I)
     {
         list($aid, $plan) = $this->acceptExternalIdsWithAccountAndPlan($I);
-        $marker = $this->marker();
+        list($freeSid) = $this->freeIds(1);
 
-        $this->createSubscriber($I, $marker, ['aid' => $aid, 'plan' => $plan, 'sid' => 'abc']);
+        // the sid must be of an integer type - a numeric string is rejected as well
+        foreach (['abc', (string) $freeSid] as $invalidSid) {
+            $marker = $this->marker();
 
-        $this->seeCreateFailed($I, 'Invalid sid: abc, must be a positive integer');
-        $I->dontSeeInCollection('subscribers', ['firstname' => $marker]);
+            $this->createSubscriber($I, $marker, ['aid' => $aid, 'plan' => $plan, 'sid' => $invalidSid]);
+
+            $this->seeCreateFailed($I, 'Invalid sid: "' . $invalidSid . '", must be a positive integer');
+            $I->dontSeeInCollection('subscribers', ['firstname' => $marker]);
+        }
+        $I->dontSeeInCollection('subscribers', ['sid' => ['$in' => [$freeSid, (string) $freeSid]]]);
     }
 
     public function testCreateSubscriberWithExistingSidFails(ApiTester $I)
@@ -172,7 +184,7 @@ class billapiExternalIdsCest
         $generatedIds = $this->generatedIdsCount($I);
         list($sid, $sidAsString) = $this->freeIds(2);
 
-        foreach ([$sid => $sid, $sidAsString => (string) $sidAsString] as $expectedSid => $sentSid) {
+        foreach ([$sid => $sid] as $expectedSid => $sentSid) {
             $marker = $this->marker();
             $response = $this->createSubscriber($I, $marker, ['aid' => $aid, 'plan' => $plan, 'sid' => $sentSid]);
 
