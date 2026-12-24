@@ -547,8 +547,23 @@ export const runningPaymentFilesListQuery = (paymentGateway, fileType) => ({
   ],
 });
 
-export const runningRequestPaymentFilesListQuery = (paymentGateway, fileType) => 
+export const runningRequestPaymentFilesListQuery = (paymentGateway, fileType) =>
   runningPaymentFilesListQuery(paymentGateway, fileType);
+
+export const batchPaymentFilesListQuery = (batchId, project = {}) => ({
+  action: 'get',
+  entity: 'log',
+  params: [
+    { page: 0 },
+    { size: 9999 },
+    { project: JSON.stringify(project) },
+    { sort: JSON.stringify({ creation_time: 1 }) },
+    { query: JSON.stringify({
+      source: 'custom_payment_files',
+      batch_id: batchId,
+    }) },
+  ],
+});
 
 export const runningResponsePaymentFilesListQuery = (paymentGateway, fileType) => ({
   action: 'get',
@@ -579,6 +594,56 @@ export const sendGenerateNewFileQuery = (paymentGateway, fileType, data) => {
     params,
   };
 }
+
+export const cancelTransactionsRequestFileQuery = (logStamp, paymentGateway) => ({
+  api: 'custompaymentgateway',
+  action: 'cancelTransactionsRequestFile',
+  params: [
+    { log_stamp: logStamp },
+    { payment_gateway: paymentGateway },
+  ],
+});
+
+export const handleAcceptPendingPaymentsQuery = logStamp => ({
+  api: 'custompaymentgateway',
+  action: 'approvePendingPayments',
+  params: [
+    { log_stamp: logStamp },
+  ],
+});
+
+export const handleRejectPendingPaymentsQuery = logStamp => ({
+  api: 'custompaymentgateway',
+  action: 'rejectPendingPayments',
+  params: [
+    { log_stamp: logStamp },
+  ],
+});
+
+export const generateReversalsFileQuery = (
+  paymentGateway,
+  fileType,
+  logStamp,
+  originalTxids = []
+) => {
+  const params = [
+    { payment_gateway: paymentGateway },
+    { file_type: fileType },
+    { log_stamp: logStamp },
+  ];
+
+  if (originalTxids.length > 0) {
+    params.push({
+      original_txid: originalTxids.join(','),
+    });
+  }
+
+  return {
+    api: 'custompaymentgateway',
+    action: 'generateReversalsFile',
+    params,
+  };
+};
 
 export const sendTransactionsReceiveFileQuery = (paymentGateway, fileType, file, paymentsFileType, source) => {
   const formData = new FormData();

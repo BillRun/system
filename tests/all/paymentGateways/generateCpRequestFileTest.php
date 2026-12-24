@@ -26,8 +26,11 @@ class generateCpRequestFileTest extends \Codeception\Test\Unit
 
     protected function _after()
     {
+        // Billrun_Base::getInstance caches instances by args - drop them so no
+        // test leaks cached state (generator, config readers) into the next one
+        $this->tester->resetBillrunInstances();
     }
-    
+
     /**
      * Function to check if the lock operation locks the right account, and creates request file
      */
@@ -128,7 +131,9 @@ class generateCpRequestFileTest extends \Codeception\Test\Unit
             [
                 'aid' => $bill['aid'],
                 'dir' => 'fc',
-                'generated_pg_file_log' => ['$exists' => true],
+                'log_stamp' => ['$exists' => true],
+                'process_time' => ['$exists' => true],
+                'file' => ['$exists' => true],
                 'pending_covering_amount' => $bill['amount'],
                 'pays.id' => $bill['txid'],
                 'pays.amount' => ['$eq' => $bill['amount']]
@@ -165,7 +170,7 @@ class generateCpRequestFileTest extends \Codeception\Test\Unit
             $this->tester->verifyCollectionRecord('bills', [
                 'aid' => $acc['aid'],
                 'dir' => 'fc',
-                'generated_pg_file_log' => ['$exists' => true],
+                'log_stamp' => ['$exists' => true],
                 'pg_request.customer_id' => $expectedSavedCustomerId,
             ]);
         }
@@ -205,7 +210,7 @@ class generateCpRequestFileTest extends \Codeception\Test\Unit
         $this->tester->verifyCollectionRecord('bills', [
             'aid' => $account['aid'],
             'dir' => 'fc',
-            'generated_pg_file_log' => ['$exists' => true],
+            'log_stamp' => ['$exists' => true],
             'pg_request.value_mult_amount' => 500,
         ]);
     }
@@ -242,7 +247,7 @@ class generateCpRequestFileTest extends \Codeception\Test\Unit
         $this->tester->verifyCollectionRecord('bills', [
             'aid' => $account['aid'],
             'dir' => 'fc',
-            'generated_pg_file_log' => ['$exists' => true],
+            'log_stamp' => ['$exists' => true],
             'pg_request.value_mult_amount' => 500,         // value_mult applied once (doubled => 50000)
             'pg_request.customer_id'       => '000000001', // padding applied once (customer_id=1, len 9)
             'pg_request.reg_number_format' => '1,234.50',  // number_format applied once (doubled => "1.00")
@@ -307,7 +312,7 @@ class generateCpRequestFileTest extends \Codeception\Test\Unit
             $this->tester->verifyCollectionRecord('bills', [
                 'aid' => $account['aid'],
                 'dir' => 'fc',
-                'generated_pg_file_log' => ['$exists' => true],
+                'log_stamp' => ['$exists' => true],
                 'pending_covering_amount' => $debt['amount'],
                 'pays.0.id' => $debt['txid'],
                 'pays.0.amount' => ['$eq' => $debt['amount']],
@@ -319,7 +324,7 @@ class generateCpRequestFileTest extends \Codeception\Test\Unit
         $this->tester->verifyCollectionCount('bills', count($amounts), [
             'aid' => $account['aid'],
             'dir' => 'fc',
-            'generated_pg_file_log' => ['$exists' => true],
+            'log_stamp' => ['$exists' => true],
         ]);
     }
 
@@ -374,7 +379,7 @@ class generateCpRequestFileTest extends \Codeception\Test\Unit
             $this->tester->verifyCollectionRecord('bills', [
                 'aid' => $account['aid'],
                 'dir' => 'fc',
-                'generated_pg_file_log' => ['$exists' => true],
+                'log_stamp' => ['$exists' => true],
                 'pays' => ['$elemMatch' => ['id' => $debt['txid'], 'amount' => $debt['amount']]],
             ]);
         }
@@ -384,7 +389,7 @@ class generateCpRequestFileTest extends \Codeception\Test\Unit
         $this->tester->verifyCollectionCount('bills', 1, [
             'aid' => $account['aid'],
             'dir' => 'fc',
-            'generated_pg_file_log' => ['$exists' => true],
+            'log_stamp' => ['$exists' => true],
         ]);
     }
 
@@ -433,7 +438,7 @@ class generateCpRequestFileTest extends \Codeception\Test\Unit
             $this->tester->verifyCollectionRecord('bills', [
                 'aid' => $account['aid'],
                 'dir' => 'fc',
-                'generated_pg_file_log' => ['$exists' => true],
+                'log_stamp' => ['$exists' => true],
                 'pending_covering_amount' => $debt['amount'],
                 'pays.0.id' => $debt['txid'],
                 'pays.0.amount' => ['$eq' => $debt['amount']],
@@ -445,7 +450,7 @@ class generateCpRequestFileTest extends \Codeception\Test\Unit
         $this->tester->verifyCollectionCount('bills', count($amounts), [
             'aid' => $account['aid'],
             'dir' => 'fc',
-            'generated_pg_file_log' => ['$exists' => true],
+            'log_stamp' => ['$exists' => true],
         ]);
     }
 
@@ -487,7 +492,7 @@ class generateCpRequestFileTest extends \Codeception\Test\Unit
         $this->tester->verifyCollectionCount('bills', 6, [
             'aid' => $aid,
             'dir' => 'fc',
-            'generated_pg_file_log' => ['$exists' => true],
+            'log_stamp' => ['$exists' => true],
         ]);
 
         // (b) the fc payments, read in creation order (their own ascending txid ==
@@ -544,7 +549,7 @@ class generateCpRequestFileTest extends \Codeception\Test\Unit
         // later batch.
         $this->tester->verifyCollectionCount('bills', 3, [
             'dir' => 'fc',
-            'generated_pg_file_log' => ['$exists' => true],
+            'log_stamp' => ['$exists' => true],
         ]);
 
         // (b) each account's single fc aggregates all three of its debts (invoice +
@@ -553,7 +558,7 @@ class generateCpRequestFileTest extends \Codeception\Test\Unit
             $this->tester->verifyCollectionRecord('bills', [
                 'aid' => $accAid,
                 'dir' => 'fc',
-                'generated_pg_file_log' => ['$exists' => true],
+                'log_stamp' => ['$exists' => true],
                 'pays' => ['$size' => 3],
             ]);
             $this->tester->verifyCollectionRecord('bills', [
@@ -618,13 +623,13 @@ class generateCpRequestFileTest extends \Codeception\Test\Unit
         // remaining bills are pulled.
         $this->tester->verifyCollectionCount('bills', count($invoiceIds), [
             'dir' => 'fc',
-            'generated_pg_file_log' => ['$exists' => true],
+            'log_stamp' => ['$exists' => true],
         ]);
         foreach ($aidByInvoice as $invoiceId => $accAid) {
             $this->tester->verifyCollectionRecord('bills', [
                 'aid' => $accAid,
                 'dir' => 'fc',
-                'generated_pg_file_log' => ['$exists' => true],
+                'log_stamp' => ['$exists' => true],
                 'pays' => ['$elemMatch' => ['id' => $invoiceId]],
             ]);
         }
@@ -633,6 +638,516 @@ class generateCpRequestFileTest extends \Codeception\Test\Unit
             'aid' => $suspendedAccount['aid'],
             'dir' => 'fc',
         ]);
+    }
+
+    /**
+     * BRCD-5456
+     *
+     * When max_records is hit the run must continue into a new file until all the
+     * records are exported. A separate batch/parent log record is created (flagged
+     * is_batch_log, its own stamp is the batch_id, sums the run's totals); every
+     * file gets a regular log record carrying the batch_id (its presence marks a
+     * batch member - nested under the parent row in the CPF list), and all the
+     * run's bills carry the batch_id next to their own file's log_stamp.
+     *
+     * max_records = 1 with 3 debts => 3 member files + one batch/parent log.
+     */
+    public function testBatchGeneratesMultipleFilesWithSharedBatchId() {
+        $this->insertMasavRequestFileSettings(['max_records' => 1]);
+        $amounts = [10, 20, 30];
+        $accounts = [];
+        foreach ($amounts as $index => $amount) {
+            $account = $this->createMasavAccount($index + 1);
+            $this->tester->payApi(['aid' => $account['aid'], 'amount' => $amount, 'dir' => 'tc']);
+            $accounts[] = $account;
+        }
+
+        $this->sendGenerateRequestFileCommand();
+
+        // one separate batch/parent log record, closed with the run's totals
+        $batchLogs = $this->getCpfLogs(['is_batch_log' => true]);
+        $this->assertCount(1, $batchLogs, 'expected exactly one batch/parent log record');
+        $batchLog = current($batchLogs);
+        $batchId = $batchLog['stamp'];
+        $this->assertArrayNotHasKey('batch_id', $batchLog, 'the batch log stamp is the batch_id - no separate batch_id field');
+        $this->assertArrayNotHasKey('file_name', $batchLog, 'the batch log is not a file - it has no file name');
+        $this->assertEquals(3, $batchLog['files_count']);
+        $this->assertEquals(3, $batchLog['transactions'], 'the batch log holds the total transactions of the run');
+        $this->assertEquals(array_sum($amounts), $batchLog['total_amount']);
+        $this->assertEquals(3, $batchLog['entities_loaded']);
+        $this->assertEquals(3, $batchLog['entities_treated']);
+        $this->assertContains('generator entities loaded: 3', $batchLog['info']);
+        $this->assertContains('generator entities treated: 3', $batchLog['info']);
+        $this->assertArrayHasKey('start_process_time', $batchLog);
+        $this->assertArrayHasKey('process_time', $batchLog);
+
+        // every file (the first one retroactively) got a regular log record carrying the shared batch_id
+        $fileLogs = $this->getCpfLogs(['batch_id' => $batchId]);
+        $this->assertCount(3, $fileLogs, 'every file of the batch must have its own log record');
+        $this->assertCount(3, array_unique(array_column($fileLogs, 'file_name')), 'every batch file must have its own file name');
+        foreach ($fileLogs as $fileLog) {
+            $this->assertEquals(1, $fileLog['transactions']);
+        }
+        // every file log holds its own total_amount (one debt each here), and
+        // together they make up exactly the batch log's total_amount
+        $fileAmounts = array_column($fileLogs, 'total_amount');
+        sort($fileAmounts);
+        $this->assertEquals($amounts, $fileAmounts);
+        $this->assertEquals($batchLog['total_amount'], array_sum($fileAmounts));
+
+        // every bill created by the run carries the shared batch_id
+        foreach ($accounts as $account) {
+            $this->tester->verifyCollectionRecord('bills', [
+                'aid' => $account['aid'],
+                'dir' => 'fc',
+                'batch_id' => $batchId,
+                'log_stamp' => ['$exists' => true],
+            ]);
+        }
+        // the bills spread over the 3 files (3 distinct per-file log stamps), and
+        // none of them is the batch stamp - every bill's log_stamp is its own
+        // file's stamp, the batch link is only the batch_id field
+        $billLogStamps = array_column($this->getGeneratedFcBillsSortedByTxid(), 'log_stamp');
+        $this->assertCount(3, array_unique($billLogStamps));
+        $this->assertCount(0, array_keys($billLogStamps, $batchId));
+    }
+
+    /**
+     * BRCD-5456
+     *
+     * A run that fits in a single file behaves exactly as before: no batch level
+     * log record, no batch_id anywhere - batch_id marks only the files (and
+     * bills) of a run that actually split on max_records.
+     */
+    public function testSingleFileRunCreatesNoBatchLog() {
+        $this->insertMasavRequestFileSettings();
+        $account = $this->createMasavAccount(1);
+        $this->tester->payApi(['aid' => $account['aid'], 'amount' => 10, 'dir' => 'tc']);
+
+        $this->sendGenerateRequestFileCommand();
+
+        $bills = $this->getGeneratedFcBillsSortedByTxid($account['aid']);
+        $this->assertCount(1, $bills);
+        $this->assertArrayNotHasKey('batch_id', $bills[0], 'a single file run must not stamp batch_id on its bills');
+        $this->assertCount(0, $this->getCpfLogs(['is_batch_log' => true]), 'no batch level log record for a single file run');
+        $this->assertCount(0, $this->getCpfLogs(['batch_id' => ['$exists' => true]]), 'no batch_id on a single file run log record');
+        $fileLogs = $this->getCpfLogs([]);
+        $this->assertCount(1, $fileLogs);
+        $fileLog = current($fileLogs);
+        $this->assertSame($bills[0]['log_stamp'], $fileLog['stamp']);
+        $this->assertEquals(1, $fileLog['transactions']);
+        $this->assertEquals(10, $fileLog['total_amount'], 'a single file log holds its own total_amount');
+    }
+
+    /**
+     * BRCD-5456
+     *
+     * The max_files safety cap bounds the number of files one run may generate:
+     * the run stops with an alert on the batch log, and the untreated debts stay
+     * unpaid for the next run to pick up.
+     *
+     * max_records = 1, max_files = 2 with 3 debts => 2 files, 1 debt left unpaid.
+     */
+    public function testBatchStopsOnMaxFilesCap() {
+        $this->insertMasavRequestFileSettings(['max_records' => 1, 'max_files' => 2]);
+        $accounts = [];
+        for ($i = 1; $i <= 3; $i++) {
+            $account = $this->createMasavAccount($i);
+            $this->tester->payApi(['aid' => $account['aid'], 'amount' => 10, 'dir' => 'tc']);
+            $accounts[] = $account;
+        }
+
+        $this->sendGenerateRequestFileCommand();
+
+        $batchLogs = $this->getCpfLogs(['is_batch_log' => true]);
+        $this->assertCount(1, $batchLogs);
+        $batchLog = current($batchLogs);
+        $this->assertEquals(2, $batchLog['files_count']);
+        $this->assertEquals(2, $batchLog['transactions']);
+        $this->assertEquals(20, $batchLog['total_amount'], 'the batch total_amount covers only the files that were generated');
+        $this->assertNotEmpty(preg_grep('/maximum of 2 generated files/', $batchLog['errors']), 'the batch log must carry the max_files stop alert');
+        $this->assertCount(2, $this->getCpfLogs(['batch_id' => $batchLog['stamp']]));
+        // only 2 of the 3 debts were paid - the third stays for the next run
+        $this->assertCount(2, $this->getGeneratedFcBillsSortedByTxid());
+    }
+
+    /**
+     * BRCD-5456
+     *
+     * A run with exactly max_records debts fits in one file: the run does not
+     * split, so there is no second (empty) file, no batch/parent log and no
+     * batch_id on the file log or on the bills.
+     *
+     * max_records = 2 with 2 debts => 1 file with 2 transactions.
+     */
+    public function testExactlyMaxRecordsCreatesSingleFileWithoutBatch() {
+        $this->insertMasavRequestFileSettings(['max_records' => 2]);
+        $this->createMasavAccountsWithDebts([10, 20]);
+
+        $this->sendGenerateRequestFileCommand();
+
+        $this->assertCount(0, $this->getCpfLogs(['is_batch_log' => true]), 'a run that fits in one file must not create a batch log');
+        $fileLogs = $this->getCpfLogs([]);
+        $this->assertCount(1, $fileLogs, 'exactly max_records debts must be exported in a single file');
+        $fileLog = current($fileLogs);
+        $this->assertArrayNotHasKey('batch_id', $fileLog, 'a single file run must not stamp batch_id on its log record');
+        $this->assertEquals(2, $fileLog['transactions']);
+        $this->assertEquals(30, $fileLog['total_amount']);
+        $bills = $this->getGeneratedFcBillsSortedByTxid();
+        $this->assertCount(2, $bills);
+        foreach ($bills as $bill) {
+            $this->assertArrayNotHasKey('batch_id', $bill, 'a single file run must not stamp batch_id on its bills');
+            $this->assertSame($fileLog['stamp'], $bill['log_stamp']);
+        }
+    }
+
+    /**
+     * BRCD-5456
+     *
+     * When the number of debts is a multiple of max_records the last file is
+     * full, and the run must stop there - no extra, empty file (and log record)
+     * after it.
+     *
+     * max_records = 2 with 4 debts => 2 files with 2 transactions each.
+     */
+    public function testMultipleOfMaxRecordsCreatesNoEmptyFile() {
+        $this->insertMasavRequestFileSettings(['max_records' => 2]);
+        $this->createMasavAccountsWithDebts([10, 20, 30, 40]);
+
+        $this->sendGenerateRequestFileCommand();
+
+        $batchLogs = $this->getCpfLogs(['is_batch_log' => true]);
+        $this->assertCount(1, $batchLogs);
+        $batchLog = current($batchLogs);
+        $this->assertEquals(2, $batchLog['files_count']);
+        $this->assertEquals(4, $batchLog['transactions']);
+        $this->assertEquals(100, $batchLog['total_amount']);
+        $fileLogs = $this->getCpfLogs(['batch_id' => $batchLog['stamp']]);
+        $this->assertCount(2, $fileLogs);
+        foreach ($fileLogs as $fileLog) {
+            $this->assertEquals(2, $fileLog['transactions'], 'every file of the batch must be full');
+        }
+        // the 2 files and their batch log are the only log records - no third, empty file
+        $this->assertCount(3, $this->getCpfLogs([]));
+        $bills = $this->getGeneratedFcBillsSortedByTxid();
+        $this->assertCount(4, $bills);
+        foreach ($bills as $bill) {
+            $this->assertSame($batchLog['stamp'], $bill['batch_id']);
+        }
+    }
+
+    /**
+     * BRCD-5456
+     *
+     * Every file of a batch holds only its own transactions: its data rows are
+     * exactly the payments created with this file's log_stamp (same txid and
+     * amount), its trailer counts only its own rows, and every payment of the
+     * run is written to exactly one file.
+     *
+     * max_records = 2 with 5 debts => 3 files with 2 / 2 / 1 transactions.
+     */
+    public function testBatchFilesContentHoldOwnTransactions() {
+        $this->insertMasavRequestFileSettings(['max_records' => 2]);
+        $this->createMasavAccountsWithDebts([10, 20, 30, 40, 50]);
+        // the generator appends to an existing file of the same name, and the
+        // autoinc file names repeat between runs (the sequence wraps at 999 and
+        // is not reset by cleanDB) - so drop the files previous runs left behind
+        $this->removeMasavRequestFiles();
+
+        $this->sendGenerateRequestFileCommand();
+
+        $batchLogs = $this->getCpfLogs(['is_batch_log' => true]);
+        $this->assertCount(1, $batchLogs);
+        $fileLogs = $this->getCpfLogs(['batch_id' => current($batchLogs)['stamp']]);
+        $this->assertCount(3, $fileLogs);
+        $this->assertCount(3, array_unique(array_column($fileLogs, 'file_name')), 'every batch file must have its own file name');
+        $bills = $this->getGeneratedFcBillsSortedByTxid();
+        $this->assertCount(5, $bills);
+
+        $transactionsPerFile = [];
+        $txidsInFiles = [];
+        foreach ($fileLogs as $fileLog) {
+            $expectedTransactions = [];
+            foreach ($bills as $bill) {
+                if ($bill['log_stamp'] !== $fileLog['stamp']) {
+                    continue;
+                }
+                $this->assertSame($fileLog['file_name'], $bill['file'], 'a payment must point to the file it was written to');
+                $expectedTransactions[$this->getMasavFileTxid($bill['txid'])] = (float) $bill['amount'];
+            }
+            $this->assertFileExists($fileLog['path']);
+            $fileContent = $this->readMasavRequestFile($fileLog['path']);
+            ksort($expectedTransactions);
+            ksort($fileContent['transactions']);
+            $this->assertSame($expectedTransactions, $fileContent['transactions'], 'file ' . $fileLog['file_name'] . ' must hold exactly the payments created for it');
+            $this->assertSame(count($expectedTransactions), $fileContent['trailer_transactions'], 'the trailer of ' . $fileLog['file_name'] . ' must count only its own transactions');
+            $this->assertEquals($fileLog['transactions'], count($expectedTransactions));
+            $this->assertEquals($fileLog['total_amount'], array_sum($expectedTransactions));
+            $transactionsPerFile[] = count($expectedTransactions);
+            $txidsInFiles = array_merge($txidsInFiles, array_keys($fileContent['transactions']));
+        }
+        sort($transactionsPerFile);
+        $this->assertSame([1, 2, 2], $transactionsPerFile);
+        // every payment of the run is in exactly one of the files
+        $this->assertCount(5, $txidsInFiles);
+        $this->assertCount(5, array_unique($txidsInFiles));
+    }
+
+    /**
+     * BRCD-5456
+     *
+     * pay_mode=one_payment in a batch: all the debts of an account stay in ONE
+     * transaction, so the account counts once towards max_records.
+     *
+     * max_records = 2, account A with 2 debts + accounts B, C with 1 debt each
+     * => 3 transactions in 2 files (2 + 1).
+     */
+    public function testBatchOnePaymentKeepsAccountDebtsInOneTransaction() {
+        $this->insertMasavRequestFileSettings(['max_records' => 2]);
+        $accountA = $this->seedTwoDebtsAccountBetweenOtherAccounts();
+
+        $this->sendGenerateRequestFileCommand(null, null, 'one_payment');
+
+        $batchLogs = $this->getCpfLogs(['is_batch_log' => true]);
+        $this->assertCount(1, $batchLogs);
+        $batchLog = current($batchLogs);
+        $this->assertEquals(2, $batchLog['files_count']);
+        $this->assertEquals(3, $batchLog['transactions']);
+        $this->assertEquals(100, $batchLog['total_amount']);
+        $fileTransactions = array_column($this->getCpfLogs(['batch_id' => $batchLog['stamp']]), 'transactions');
+        sort($fileTransactions);
+        $this->assertEquals([1, 2], $fileTransactions);
+
+        $paymentsOfA = $this->getGeneratedFcBillsSortedByTxid($accountA['aid']);
+        $this->assertCount(1, $paymentsOfA, 'one_payment must charge both debts of the account in a single transaction');
+        $this->assertEquals(50, $paymentsOfA[0]['amount']);
+        $this->assertCount(2, $paymentsOfA[0]['pays'], 'the single transaction must cover both debts');
+        $this->assertSame($batchLog['stamp'], $paymentsOfA[0]['batch_id']);
+        $this->assertCount(3, $this->getGeneratedFcBillsSortedByTxid());
+    }
+
+    /**
+     * BRCD-5456
+     *
+     * pay_mode=multiple_payments in a batch: every debt is its own transaction
+     * and counts on its own towards max_records, so the debts of one account can
+     * land in different files of the batch - each payment with its own file's
+     * log_stamp, and both with the shared batch_id.
+     *
+     * max_records = 2, account A with 2 debts (the oldest and the newest one) +
+     * accounts B, C with 1 debt each => 4 transactions in 2 files (2 + 2), the
+     * two payments of account A in different files.
+     */
+    public function testBatchMultiplePaymentsSplitsAccountDebtsBetweenFiles() {
+        $this->insertMasavRequestFileSettings(['max_records' => 2]);
+        $accountA = $this->seedTwoDebtsAccountBetweenOtherAccounts();
+
+        $this->sendGenerateRequestFileCommand(null, null, 'multiple_payments');
+
+        $batchLogs = $this->getCpfLogs(['is_batch_log' => true]);
+        $this->assertCount(1, $batchLogs);
+        $batchLog = current($batchLogs);
+        $this->assertEquals(2, $batchLog['files_count']);
+        $this->assertEquals(4, $batchLog['transactions']);
+        $this->assertEquals(100, $batchLog['total_amount']);
+        $fileLogs = $this->getCpfLogs(['batch_id' => $batchLog['stamp']]);
+        $this->assertCount(2, $fileLogs);
+        foreach ($fileLogs as $fileLog) {
+            $this->assertEquals(2, $fileLog['transactions']);
+        }
+
+        $paymentsOfA = $this->getGeneratedFcBillsSortedByTxid($accountA['aid']);
+        $this->assertCount(2, $paymentsOfA, 'multiple_payments must charge every debt of the account in its own transaction');
+        $amountsOfA = array_column($paymentsOfA, 'amount');
+        sort($amountsOfA);
+        $this->assertEquals([10, 40], $amountsOfA);
+        $this->assertNotSame($paymentsOfA[0]['log_stamp'], $paymentsOfA[1]['log_stamp'], 'the two payments of the account are expected in different files of the batch');
+        foreach ($paymentsOfA as $payment) {
+            $this->assertSame($batchLog['stamp'], $payment['batch_id']);
+            $this->assertContains($payment['log_stamp'], array_column($fileLogs, 'stamp'));
+        }
+        $this->assertCount(4, $this->getGeneratedFcBillsSortedByTxid());
+    }
+
+    /**
+     * BRCD-5456
+     *
+     * A batch log is not a file: approving / rejecting the pending payments is
+     * refused on the batch stamp (by the API validation and by the run itself)
+     * and changes nothing. The operation works per file - approving one file of
+     * the batch leaves the payments of the other file pending.
+     */
+    public function testPendingPaymentsOnBatchLogAreRefused() {
+        $this->insertMasavRequestFileSettings(['max_records' => 1]);
+        $this->createMasavAccountsWithDebts([10, 20]);
+        $this->sendGenerateRequestFileCommand();
+        $batchLogs = $this->getCpfLogs(['is_batch_log' => true]);
+        $this->assertCount(1, $batchLogs);
+        $batchStamp = current($batchLogs)['stamp'];
+
+        $approve = Billrun_Generator_PaymentGateway_Custom_TransactionsRequest::APPROVE_PENDING_PAYMENTS;
+        $reject = Billrun_Generator_PaymentGateway_Custom_TransactionsRequest::REJECT_PENDING_PAYMENTS;
+        $expectedError = Billrun_Generator_PaymentGateway_Custom_TransactionsRequest::getBatchLogNotAllowedMessage($batchStamp);
+        foreach ([$approve, $reject] as $operation) {
+            foreach (['validatePendingPaymentsRequest', 'handlePendingPayments'] as $method) {
+                try {
+                    Billrun_Generator_PaymentGateway_Custom_TransactionsRequest::$method($batchStamp, $operation);
+                    $this->fail($operation . ' (' . $method . ') on a batch log: no exception');
+                } catch (Exception $ex) {
+                    $this->assertSame($expectedError, $ex->getMessage(), $operation . ' (' . $method . ')');
+                }
+            }
+        }
+        $bills = $this->getGeneratedFcBillsSortedByTxid();
+        $this->assertCount(2, $bills);
+        foreach ($bills as $bill) {
+            $this->assertTrue($bill['waiting_for_confirmation'], 'a refused operation must leave the payments pending');
+            $this->assertArrayNotHasKey('confirmation_time', $bill);
+            $this->assertEmpty($bill['rejected'] ?? null);
+        }
+        $this->tester->verifyCollectionCount('bills', 0, ['rejection' => true]);
+
+        // per file it works, and only on the requested file
+        $approvedFileStamp = $bills[0]['log_stamp'];
+        Billrun_Generator_PaymentGateway_Custom_TransactionsRequest::handlePendingPayments($approvedFileStamp, $approve);
+        $this->tester->verifyCollectionRecord('bills', [
+            'txid' => $bills[0]['txid'],
+            'waiting_for_confirmation' => false,
+            'confirmation_time' => ['$exists' => true],
+        ]);
+        $this->tester->verifyCollectionRecord('bills', [
+            'txid' => $bills[1]['txid'],
+            'log_stamp' => ['$ne' => $approvedFileStamp],
+            'waiting_for_confirmation' => true,
+            'confirmation_time' => ['$exists' => false],
+        ]);
+    }
+
+    /**
+     * BRCD-5456
+     *
+     * A file whose export (upload) failed must not stop the batch: the run goes
+     * on to the next files, all the payments are created, every file's log
+     * record carries only its own "Failed moving file" error and the batch log
+     * carries all of them.
+     *
+     * The sample configuration has no export connection, so the export of every
+     * file fails. max_records = 1 with 3 debts => 3 files.
+     */
+    public function testFailedExportOfAFileDoesNotStopTheBatch() {
+        $this->insertMasavRequestFileSettings(['max_records' => 1]);
+        $this->createMasavAccountsWithDebts([10, 20, 30]);
+
+        $this->sendGenerateRequestFileCommand();
+
+        $batchLogs = $this->getCpfLogs(['is_batch_log' => true]);
+        $this->assertCount(1, $batchLogs);
+        $batchLog = current($batchLogs);
+        $this->assertEquals(3, $batchLog['files_count']);
+        $fileLogs = $this->getCpfLogs(['batch_id' => $batchLog['stamp']]);
+        $this->assertCount(3, $fileLogs, 'a failed export must not stop the generation of the next files');
+        foreach ($fileLogs as $fileLog) {
+            $ownError = '/^Failed moving file ' . preg_quote($fileLog['file_name'], '/') . '/';
+            $this->assertCount(1, preg_grep($ownError, $fileLog['errors']), 'the failed export must be reported on the log record of ' . $fileLog['file_name']);
+            $this->assertCount(1, preg_grep('/^Failed moving file /', $fileLog['errors']), 'a file log record must not carry the export errors of the other files');
+            $this->assertCount(1, preg_grep($ownError, $batchLog['errors']), 'the batch log must carry the failed export of ' . $fileLog['file_name']);
+            $this->assertArrayNotHasKey('end_upload_time', $fileLog);
+            $this->assertFileExists($fileLog['path']);
+        }
+        $this->assertCount(3, $this->getGeneratedFcBillsSortedByTxid(), 'the payments of all the files must be created');
+    }
+
+    /**
+     * Create a masav account per amount, each with one debt of that amount.
+     *
+     * @param array $amounts the debt amounts
+     * @return array the created account entities, in the amounts order
+     */
+    protected function createMasavAccountsWithDebts(array $amounts) {
+        $accounts = [];
+        foreach (array_values($amounts) as $index => $amount) {
+            $account = $this->createMasavAccount($index + 1);
+            $this->tester->payApi(['aid' => $account['aid'], 'amount' => $amount, 'dir' => 'tc']);
+            $accounts[] = $account;
+        }
+        return $accounts;
+    }
+
+    /**
+     * Account A with two debts (10 and 40) and accounts B and C with one debt
+     * each (20, 30). The debts are created in the order A, B, C, A: the entities
+     * are loaded from the newest debt to the oldest one, so with max_records = 2
+     * and a transaction per debt the debts of A are the first and the last ones.
+     *
+     * @return array the account A entity
+     */
+    protected function seedTwoDebtsAccountBetweenOtherAccounts() {
+        $accountA = $this->createMasavAccount(1);
+        $accountB = $this->createMasavAccount(2);
+        $accountC = $this->createMasavAccount(3);
+        $this->tester->payApi(['aid' => $accountA['aid'], 'amount' => 10, 'dir' => 'tc']);
+        $this->tester->payApi(['aid' => $accountB['aid'], 'amount' => 20, 'dir' => 'tc']);
+        $this->tester->payApi(['aid' => $accountC['aid'], 'amount' => 30, 'dir' => 'tc']);
+        $this->tester->payApi(['aid' => $accountA['aid'], 'amount' => 40, 'dir' => 'tc']);
+        return $accountA;
+    }
+
+    /**
+     * Remove the masav request files of previous runs from the export directory
+     * (file names of getSampleConfiguration: msv<sequence>.csv).
+     */
+    protected function removeMasavRequestFiles() {
+        $exportDirectory = $this->getSampleConfiguration()['transactions_request'][0]['export']['export_directory'];
+        foreach (glob(rtrim($exportDirectory, '/') . '/msv*.csv') as $requestFile) {
+            @unlink($requestFile);
+        }
+    }
+
+    /**
+     * The txid as it is written to the masav request file (transaction_id of
+     * getSampleConfiguration: 20 chars, zero padded on the left).
+     */
+    protected function getMasavFileTxid($txid) {
+        return str_pad((string) $txid, 20, '0', STR_PAD_LEFT);
+    }
+
+    /**
+     * Read a generated masav request file (fixed width, see getSampleConfiguration):
+     * the header row "K", a data row per transaction - customer id (9 chars),
+     * amount in agorot (13 chars), txid (20 chars), ... - and the trailer row,
+     * "5" followed by the number of transactions (7 chars).
+     *
+     * @param string $path
+     * @return array transactions: file txid => amount, trailer_transactions: the trailer's counter
+     */
+    protected function readMasavRequestFile($path) {
+        $rows = array_values(array_filter(explode("\n", file_get_contents($path)), 'strlen'));
+        $this->assertGreaterThanOrEqual(2, count($rows), 'a request file must have at least a header and a trailer row');
+        $header = array_shift($rows);
+        $trailer = array_pop($rows);
+        $this->assertSame('K', $header);
+        $this->assertSame('5', substr($trailer, 0, 1));
+        $transactions = [];
+        foreach ($rows as $row) {
+            $transactions[substr($row, 22, 20)] = (float) (intval(substr($row, 9, 13)) / 100);
+        }
+        return [
+            'transactions' => $transactions,
+            'trailer_transactions' => intval(substr($trailer, 1, 7)),
+        ];
+    }
+
+    /**
+     * The custom_payment_files log records matching $query, as raw arrays.
+     */
+    protected function getCpfLogs(array $query) {
+        $query['source'] = 'custom_payment_files';
+        $cursor = Billrun_Factory::db()->logCollection()->query($query)->cursor();
+        $logs = [];
+        foreach ($cursor as $log) {
+            $logs[] = $log->getRawData();
+        }
+        return $logs;
     }
 
     /**
@@ -695,7 +1210,7 @@ class generateCpRequestFileTest extends \Codeception\Test\Unit
      * @return array raw fc bill documents
      */
     protected function getGeneratedFcBillsSortedByTxid($aid = null) {
-        $query = ['dir' => 'fc', 'generated_pg_file_log' => ['$exists' => true]];
+        $query = ['dir' => 'fc', 'log_stamp' => ['$exists' => true]];
         if (!is_null($aid)) {
             $query['aid'] = (int) $aid;
         }

@@ -52,6 +52,8 @@ class EntityList extends Component {
     tableFields: PropTypes.array,
     filterFields: PropTypes.array,
     typeSelectOptions: PropTypes.array,
+    subItems: PropTypes.instanceOf(Immutable.Map),
+    subItemsKeyField: PropTypes.string,
     baseFilter: PropTypes.object,
     baseOrFilter: PropTypes.array,
     projectFields: PropTypes.object,
@@ -83,6 +85,7 @@ class EntityList extends Component {
     listActions: PropTypes.arrayOf(PropTypes.object),
     refreshString: PropTypes.string,
     actions: PropTypes.arrayOf(PropTypes.object),
+    showPanelHeader: PropTypes.bool,
   }
 
   static defaultProps = {
@@ -98,11 +101,14 @@ class EntityList extends Component {
     inProgress: false,
     forceRefetchItems: false,
     fetchOnMount: true,
+    showPanelHeader: true,
     baseFilter: {},
     baseOrFilter: [],
     tableFields: [],
     filterFields: [],
     typeSelectOptions: [],
+    subItems: Immutable.Map(),
+    subItemsKeyField: '',
     entityFields: Immutable.List(),
     projectFields: {},
     sort: Immutable.Map(),
@@ -494,7 +500,7 @@ class EntityList extends Component {
   }
 
   renderList = () => {
-    const { items, sort, tableFields, showRevisionBy, itemType } = this.props;
+    const { items, sort, tableFields, showRevisionBy, itemType, subItems, subItemsKeyField } = this.props;
     const actions = this.getActions();
     const fields = (!showRevisionBy) ? tableFields : this.addStateColumn(tableFields);
     fields.map(field => {
@@ -510,19 +516,25 @@ class EntityList extends Component {
         fields={fields}
         onSort={this.onSort}
         actions={actions}
+        subItems={subItems}
+        subItemsKeyField={subItemsKeyField}
       />
     );
   }
 
   render() {
-    const { items } = this.props;
+    const { items, showPanelHeader } = this.props;
     if (items === null) {
       return (<LoadingItemPlaceholder />);
     }
     return (
       <Row>
         <Col lg={12} >
-          <Panel header={this.renderPanelHeader()}>
+          <Panel
+            header={showPanelHeader
+              ? this.renderPanelHeader()
+              : null}
+          >
             { this.renderFilter() }
             { this.renderList() }
           </Panel>

@@ -104,8 +104,17 @@ abstract class Billrun_Bill_Payment extends Billrun_Bill {
 					$this->data['left'] = 0;
 				}
 			}
-			if (isset($options['generated_pg_file_log'])) {
-				$this->data['generated_pg_file_log'] = $options['generated_pg_file_log'];
+			if (isset($options['log_stamp'])) {
+				$this->data['log_stamp'] = $options['log_stamp'];
+			}
+			if (isset($options['batch_id'])) {
+				$this->data['batch_id'] = $options['batch_id'];
+			}
+			if (isset($options['process_time'])) {
+				$this->data['process_time'] = $options['process_time'];
+			}
+			if (isset($options['file'])) {
+				$this->data['file'] = $options['file'];
 			}
 			if (isset($options['pg_request'])) {
 				$this->data['pg_request'] = $options['pg_request'];
@@ -252,7 +261,7 @@ abstract class Billrun_Bill_Payment extends Billrun_Bill {
 		$className = Billrun_Bill_Payment::getClassByPaymentMethod($this->getBillMethod());
                 $this->unsetAllPendingLinkedBills();
                 $rawData = $this->getRawData();
-		unset($rawData['_id'], $rawData['generated_pg_file_log']);
+		unset($rawData['_id'], $rawData['log_stamp'], $rawData['batch_id']);
 		$rawData['due'] = $rawData['due'] * -1;
 		$rawData['cancel'] = $this->getId();
 		$rawData['urt'] = date('c');
@@ -477,6 +486,65 @@ abstract class Billrun_Bill_Payment extends Billrun_Bill {
                 $this->setPending(false);
                 $this->setConfirmationStatus(false);
 		return $this;
+	}
+
+	/**
+	 * Cancel the payment: mark it as cancelled, detach it from its linked bills,
+	 * save it, and save its cancellation (negative) payment.
+	 * The cancellation payment must be created before the bills are detached, and is
+	 * saved after the payment itself - a crash in between leaves a cancelled payment
+	 * with no cancellation (detectable and repairable), never a cancellation whose
+	 * payment is not marked cancelled (a re-run would then cancel it a second time).
+	 * @return Billrun_Bill_Payment the saved cancellation payment
+	 * @throws Exception when saving the cancellation payment fails
+	 */
+	public function cancel() {
+		$cancellationPayment = $this->getCancellationPayment();
+		$this->markCancelled();
+		$this->detachPaidBills();
+		$this->detachPayingBills();
+		$this->save();
+		$ret = static::savePayments([$cancellationPayment]);
+		if (!isset($ret['ok']) || !$ret['ok']) {
+			throw new Exception("An error occurred while saving the cancellation payment of {$this->getId()}");
+		}
+		return $cancellationPayment;
+	}
+
+	/**
+	 * Approve a payment waiting for confirmation, the same way an approval response file does:
+	 * confirm it, mark the bills it pays as paid, and trigger the charge / refund success events.
+	 */
+	public function approve() {
+		Billrun_Factory::log('Approving pending transaction ' . $this->getId(), Zend_Log::DEBUG);
+		$this->setPending(false);
+		$this->updateConfirmation();
+		$this->markApproved('Completed', 'RP_PRIMARY');
+		$billData = $this->getRawData();
+		if (isset($billData['left_to_pay']) && $billData['due'] > (0 + Billrun_Bill::precision)) {
+			Billrun_Factory::dispatcher()->trigger('afterRefundSuccess', array($billData));
+		}
+		if (isset($billData['left']) && $billData['due'] < (0 - Billrun_Bill::precision)) {
+			Billrun_Factory::dispatcher()->trigger('afterChargeSuccess', array($billData));
+		}
+	}
+
+	/**
+	 * Reject a payment waiting for confirmation, the same way a rejection response file does:
+	 * save its rejection (negative) payment, mark it rejected and detach it from its linked bills.
+	 * @param string $rejectionCode the rejection code saved on the rejection payment
+	 * @return Billrun_Bill_Payment the saved rejection payment
+	 */
+	public function reject($rejectionCode = 'manual_rejection') {
+		Billrun_Factory::log('Rejecting pending transaction ' . $this->getId(), Zend_Log::DEBUG);
+		$this->setPending(false);
+		$rejection = $this->getRejectionPayment(['status' => $rejectionCode]);
+		$rejection->setConfirmationStatus(false);
+		$rejection->save();
+		$this->markRejected();
+		$this->updatePastRejectionsOnProcessingFiles();
+		Billrun_Factory::dispatcher()->trigger('afterRejection', array($this->getRawData()));
+		return $rejection;
 	}
 
 	public function getCountry() {

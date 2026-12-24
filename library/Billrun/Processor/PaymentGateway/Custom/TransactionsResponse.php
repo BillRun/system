@@ -22,17 +22,61 @@ class Billrun_Processor_PaymentGateway_Custom_TransactionsResponse extends Billr
 	protected $take_first = true;
 	protected $dateField;
 	public $transactionsFields;
+	/**
+	 * the transactions request files this response file is linked with: request file stamp => [approval / rejection => true]
+	 * @var array
+	 */
+	protected $relatedRequestFiles = [];
 
 
 	public function __construct($options) {
 		parent::__construct($options);
 	}
-	
+
+	public function process() {
+		$this->relatedRequestFiles = [];
+		$res = parent::process();
+		// an aborted file (e.g. its request file was cancelled) did not update any payment
+		if ($res !== false) {
+			$this->updateRelatedRequestFiles();
+		}
+		return $res;
+	}
+
+	/**
+	 * Link this (transactions response) file to a transactions request file it approved / rejected a payment of
+	 *
+	 * @param string $requestFileStamp - the transactions request file's log stamp
+	 * @param string $stage - the payment's response stage: Completed = approved, Rejected = rejected (any other stage is not linked)
+	 */
+	protected function addRelatedRequestFile($requestFileStamp, $stage) {
+		$kinds = [
+			'Completed' => Billrun_Generator_PaymentGateway_Custom_TransactionsRequest::APPROVE_PENDING_PAYMENTS,
+			'Rejected' => Billrun_Generator_PaymentGateway_Custom_TransactionsRequest::REJECT_PENDING_PAYMENTS,
+		];
+		if (empty($requestFileStamp) || !isset($kinds[$stage])) {
+			return;
+		}
+		$this->relatedRequestFiles[$requestFileStamp][$kinds[$stage]] = true;
+	}
+
+	/**
+	 * Count this response file on the transactions request files it is linked with, and refresh their pending payments flag
+	 */
+	protected function updateRelatedRequestFiles() {
+		foreach ($this->relatedRequestFiles as $requestFileStamp => $kinds) {
+			$approved = !empty($kinds[Billrun_Generator_PaymentGateway_Custom_TransactionsRequest::APPROVE_PENDING_PAYMENTS]);
+			$rejected = !empty($kinds[Billrun_Generator_PaymentGateway_Custom_TransactionsRequest::REJECT_PENDING_PAYMENTS]);
+			Billrun_Generator_PaymentGateway_Custom_TransactionsRequest::linkResponseFile($requestFileStamp, $approved, $rejected);
+		}
+	}
+
 	protected function updatePayments($row, $payment, $currentProcessor) {
 		$customFields = $this->getCustomPaymentGatewayFields($row);
 		$this->setTransactionsFields($row,  $currentProcessor);
 		$fileStatus = isset($currentProcessor['file_status']) ? $currentProcessor['file_status'] : null;
 		$paymentResponse = (empty($fileStatus) || ($fileStatus == 'mixed')) ? $this->getPaymentResponse($row, $currentProcessor) : $this->getResponseByFileStatus($fileStatus);
+		$this->addRelatedRequestFile($payment->getRawData()['log_stamp'] ?? null, $paymentResponse['stage']);
                 $this->updatePaymentAccordingTheResponse($paymentResponse, $payment, $row);
                 if ($paymentResponse['stage'] == 'Completed') {
                         $payment->markApproved($paymentResponse['stage']);
@@ -124,6 +168,7 @@ class Billrun_Processor_PaymentGateway_Custom_TransactionsResponse extends Billr
 							$payment->setUrt($urt);
                             $payment->setPaymentStatus($response, $this->gatewayName);
 							$payment->setExtraFields($this->transactionsFields['success'], ['vendor_response', 'payment_method']);
+                            $this->informationArray['transactions']['confirmed']++;			    
                             $this->informationArray['total_confirmed_amount']+=$payment->getAmount();
                             Billrun_Factory::log('Confirming transaction ' . $payment->getId() , Zend_Log::INFO);
                         }else{

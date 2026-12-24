@@ -1029,8 +1029,17 @@ abstract class Billrun_Bill {
 					}
 				}
 				$involvedAccounts[] = $aid;
-				if (!empty($options['file_based_charge']) && isset($options['generated_pg_file_log'])) {
-					$rawPayment['generated_pg_file_log'] = $options['generated_pg_file_log'];
+				if (!empty($options['file_based_charge']) && isset($options['log_stamp'])) {
+					$rawPayment['log_stamp'] = $options['log_stamp'];
+				}
+				if (!empty($options['file_based_charge']) && isset($options['batch_id'])) {
+					$rawPayment['batch_id'] = $options['batch_id'];
+				}
+				if (!empty($options['file_based_charge']) && isset($options['process_time'])) {
+					$rawPayment['process_time'] = $options['process_time'];
+				}
+				if (!empty($options['file_based_charge']) && isset($options['file'])) {
+					$rawPayment['file'] = $options['file'];
 				}
 				$payments[] = new $className($rawPayment);
 			}
@@ -1717,11 +1726,12 @@ abstract class Billrun_Bill {
 		}
 		$paymentData = $this->getRawData();
 		foreach ($fields as $path => $value) {
-			if (!in_array($path, $mergeToExistingArray) || in_array($path, $mergeToExistingArray) && empty(Billrun_Util::getIn($paymentData, $path))) {
+			$currentValue = Billrun_Util::getIn($paymentData, $path);
+			if (!in_array($path, $mergeToExistingArray) || empty($currentValue)
+				|| !is_array($currentValue) || !is_array($value)) {
 				Billrun_Util::setIn($paymentData, $path, $value);
 			} else {
-				$currentArray = Billrun_Util::getIn($paymentData, $path);
-				$merged = array_merge_recursive($currentArray, $value);
+				$merged = array_merge_recursive($currentValue, $value);
 				$merged = array_map(function($v) {
 					if (!is_array($v)) {
 						return $v;
@@ -1729,6 +1739,12 @@ abstract class Billrun_Bill {
 					$unique = array_unique($v, SORT_REGULAR);
 					return count($unique) === 1 ? reset($unique) : array_values($unique);
 				}, $merged);
+				// dedupe flat lists too (e.g. cpg_name): the same value written twice
+				// per payment (at payment creation and again with the data line save)
+				// must not stack, while genuinely different values still accumulate
+				if ($merged === array_values($merged)) {
+					$merged = array_values(array_unique($merged, SORT_REGULAR));
+				}
 				Billrun_Util::setIn($paymentData, $path, $merged);
 			}
 		}
