@@ -98,7 +98,8 @@ class DbmigrateFlowTest extends \Codeception\Test\Unit {
 		try {
 			$model->apply($this->newMigration('TEST-2', 'abort'), $db);
 			$this->fail('abort did not throw');
-		} catch (Billrun_Migration_Exception_Abort $e) {
+		} catch (Billrun_Migration_Exception $e) {
+			$this->assertSame(Billrun_Migration_Exception::class, get_class($e), 'abort() throws the base class');
 			$this->assertEquals('TEST-2: broken', $e->getMessage());
 		}
 		$config = $model->getConfig();
@@ -229,7 +230,7 @@ PHP
 
 	public function testAbortStillFailsAfterSave() {
 		list($model, $abort) = $this->executeRun(['done', 'done', 'abort', 'done']);
-		$this->assertInstanceOf(Billrun_Migration_Exception_Abort::class, $abort, 'execute() re-throws the abort');
+		$this->assertInstanceOf(Billrun_Migration_Exception::class, $abort, 'execute() re-throws the abort');
 		$this->assertEquals('RUN-3: broken', $abort->getMessage());
 		// saved first, then reported as aborted - never reported as done
 		$savedAt = array_search('<saved>', $model->output, true);
@@ -292,6 +293,22 @@ PHP
 		$this->assertTrue($model->apply($this->newMigration('TEST-2', 'done'), $db));
 		$this->assertEquals(['TEST-1'], $model->getFailedTasks());
 		$this->assertEquals(['TEST-2'], $model->getConfig()['past_migration_tasks']);
+	}
+
+	public function testDirectlyThrownNotApplicableContinues() {
+		$model = $this->newModel([]);
+		$db = $this->createMock(Billrun_Db::class);
+		$this->assertFalse($model->runOnce('TEST-1', function () {
+			throw new Billrun_Migration_Exception_NotApplicable('not for this environment');
+		}));
+		$this->assertTrue($model->apply($this->newMigration('TEST-2', 'done'), $db));
+		$this->assertEquals([], $model->getFailedTasks(), 'not applicable is not an error');
+		$this->assertEquals(['TEST-2'], $model->getConfig()['past_migration_tasks']);
+	}
+
+	public function testMigrationExceptionHierarchy() {
+		$this->assertInstanceOf(Billrun_Migration_Exception::class, new Billrun_Migration_Exception_NotApplicable());
+		$this->assertInstanceOf(Billrun_Migration_Exception::class, new Billrun_Migration_Exception_Error());
 	}
 
 	/**

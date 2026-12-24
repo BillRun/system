@@ -206,17 +206,19 @@ class DbmigrateModel {
 	 *
 	 * When the callback throws, the config changes it made are discarded and
 	 * the task code is not recorded, so it is retried on the next run. Then:
-	 * - Billrun_Migration_Exception_Skip: swallowed, the next migration runs.
+	 * - Billrun_Migration_Exception_NotApplicable: reported as skipped, the
+	 *   next migration runs.
 	 * - Billrun_Migration_Exception_Error (expected error): logged (ERR),
-	 *   added to getFailedTasks(), swallowed - the next migration runs.
-	 * - anything else (abort() or an unexpected exception / PHP error):
-	 *   logged (ALERT) and re-thrown to stop the run.
+	 *   added to getFailedTasks(), the next migration runs.
+	 * - anything else (a plain Billrun_Migration_Exception from abort(), or
+	 *   an unexpected exception / PHP error): logged (ALERT) and re-thrown to
+	 *   stop the run.
 	 *
 	 * @param string   $taskCode e.g. 'BRCD-1443' - must end in -<digits>
 	 * @param callable $callback no-arg callable performing the migration
 	 * @param mixed    $controller optional controller for addOutput
 	 * @return bool true if the callback ran and was recorded
-	 * @throws Throwable anything the callback threw, other than a skip or an expected error
+	 * @throws Throwable anything the callback threw, other than a not-applicable or an expected error
 	 */
 	public function runOnce($taskCode, callable $callback, $controller = null) {
 		if (!isset($this->lastConfig['past_migration_tasks']) || !is_array($this->lastConfig['past_migration_tasks'])) {
@@ -236,7 +238,7 @@ class DbmigrateModel {
 		$snapshot = $this->lastConfig;
 		try {
 			$callback();
-		} catch (Billrun_Migration_Exception_Skip $e) {
+		} catch (Billrun_Migration_Exception_NotApplicable $e) {
 			$this->lastConfig = $snapshot;
 			$this->log($controller, $this->describeFailure($taskCode, $e));
 			return false;
@@ -261,7 +263,8 @@ class DbmigrateModel {
 	/**
 	 * One-line description of what a migration threw, starting with its task
 	 * code. The skip / error / abort helpers already put the task code first;
-	 * an unexpected exception also gets its class name.
+	 * an exception that is not a Billrun_Migration_Exception also gets its
+	 * class name, file and line.
 	 *
 	 * @param string    $taskCode
 	 * @param Throwable $e
@@ -272,9 +275,7 @@ class DbmigrateModel {
 		if (stripos($message, $taskCode . ':') === 0) {
 			return $message;
 		}
-		if ($e instanceof Billrun_Migration_Exception_Skip
-			|| $e instanceof Billrun_Migration_Exception_Error
-			|| $e instanceof Billrun_Migration_Exception_Abort) {
+		if ($e instanceof Billrun_Migration_Exception) {
 			return $taskCode . ': ' . $message;
 		}
 		return $taskCode . ': ' . get_class($e) . ': ' . $message

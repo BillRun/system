@@ -130,15 +130,24 @@ run depends on what was thrown:
 | | `skip($reason)` | `error($reason)` | `abort($reason)` or any other exception / PHP error |
 |---|---|---|---|
 | Meaning | Not now, nothing is wrong (not this environment, data not there yet) | Expected error: this migration cannot be applied, the next ones do not depend on it | Something is wrong and the run must stop; or a bug |
-| Thrown | `Billrun_Migration_Exception_Skip` | `Billrun_Migration_Exception_Error` | `Billrun_Migration_Exception_Abort`, or whatever was thrown |
+| Thrown | `Billrun_Migration_Exception_NotApplicable` | `Billrun_Migration_Exception_Error` | `Billrun_Migration_Exception`, or whatever was thrown |
 | Output | `<TASK>: skipped: <reason>` | `Error: <TASK>: <reason>`, log ERR | `Aborting: <TASK>: <reason>`, log ALERT (an unexpected exception also shows its class, file and line) |
 | Later migrations | Run | Run | Do not run |
 | Earlier migrations of this run | Saved | Saved | Saved |
-| Command | Ends normally | Ends normally; the last line lists the failed tasks (`DB data migrations done, with errors in ...`) | Ends with an error (the exception is re-thrown), so a container start with `DB_INIT=1` fails |
+| End of run | Normal | Normal; the last line lists the failed tasks (`DB data migrations done, with errors in ...`) | `DB data migrations aborted.`, and the exception is re-thrown to the caller |
 
-A migration can also `throw new Billrun_Migration_Exception_Error(...)`
-directly instead of calling `error()`. After a run, `DbmigrateModel::getFailedTasks()`
-returns the task codes that failed with an expected error.
+The exception classes name the condition, not what the runner does with
+it. `Billrun_Migration_Exception` means the migration failed;
+`Billrun_Migration_Exception_NotApplicable` and
+`Billrun_Migration_Exception_Error` extend it. A migration can throw them
+directly instead of calling the helpers. After a run,
+`DbmigrateModel::getFailedTasks()` returns the task codes that failed with
+an expected error.
+
+Note: the CLI command exits with code 0 even when the run aborts, because
+Yaf's `application.dispatcher.catchException=true` hands the re-thrown
+exception to `ErrorController`, which only prints it. So an abort during a
+`DB_INIT=1` container start does not stop the container from starting.
 
 ```php
 public function run() {

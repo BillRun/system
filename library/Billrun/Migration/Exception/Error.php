@@ -7,16 +7,12 @@
  */
 
 /**
- * An expected error in a migration, thrown by Billrun_Migration_Base::error()
- * (or directly by a migration).
- *
- * The runner logs it, discards the config changes the migration made, does
- * not record its task code (so it is retried on the next invocation) and goes
- * on with the next migration. Any other exception thrown by a migration aborts
- * the whole run instead.
+ * An expected error: the migration cannot be applied (e.g. data it needs is
+ * invalid), and the migrations after it do not depend on it. Thrown by
+ * Billrun_Migration_Base::error(), or directly by a migration.
  *
  * @package  Migration
  */
-class Billrun_Migration_Exception_Error extends Exception {
+class Billrun_Migration_Exception_Error extends Billrun_Migration_Exception {
 
 }

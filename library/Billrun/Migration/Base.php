@@ -132,11 +132,13 @@ abstract class Billrun_Migration_Base {
 	 * Use it when the migration cannot run yet but nothing is wrong (e.g. data
 	 * it waits for is not there yet, or it is not meant for this environment).
 	 *
+	 * Same as throwing a Billrun_Migration_Exception_NotApplicable.
+	 *
 	 * @param string $reason why it was skipped, for the output
-	 * @throws Billrun_Migration_Exception_Skip always
+	 * @throws Billrun_Migration_Exception_NotApplicable always
 	 */
 	protected function skip($reason = '') {
-		throw new Billrun_Migration_Exception_Skip($this->getTaskCode() . ': skipped' . ($reason !== '' ? ': ' . $reason : ''));
+		throw new Billrun_Migration_Exception_NotApplicable($this->getTaskCode() . ': skipped' . ($reason !== '' ? ': ' . $reason : ''));
 	}
 
 	/**
@@ -160,14 +162,15 @@ abstract class Billrun_Migration_Base {
 	 *
 	 * The migrations that ran before it are saved; the ones after it do not
 	 * run. The reason is written to the output and the log (ALERT), and the
-	 * command exits with an error. Any other exception thrown from run() does
-	 * the same; abort() states that it is intended.
+	 * exception is re-thrown to the caller of the migration run. Any other
+	 * exception thrown from run() does the same; abort() states that it is
+	 * intended.
 	 *
 	 * @param string $reason what is wrong, for the output and the log
-	 * @throws Billrun_Migration_Exception_Abort always
+	 * @throws Billrun_Migration_Exception always
 	 */
 	protected function abort($reason) {
-		throw new Billrun_Migration_Exception_Abort($this->getTaskCode() . ': ' . $reason);
+		throw new Billrun_Migration_Exception($this->getTaskCode() . ': ' . $reason);
 	}
 
 	// =========================================================================
