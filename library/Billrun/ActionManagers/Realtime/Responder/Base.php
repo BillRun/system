@@ -57,6 +57,15 @@ abstract class Billrun_ActionManagers_Realtime_Responder_Base {
 	}
 
 	/**
+	 * Get the row the response was built from.
+	 *
+	 * @return array
+	 */
+	public function getRow() {
+		return $this->row;
+	}
+
+	/**
 	 * Gets the fields to show on response
 	 * 
 	 * @return type

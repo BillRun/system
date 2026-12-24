@@ -387,9 +387,10 @@ class Billrun_Cycle_Account extends Billrun_Cycle_Common {
 
 		$aggregatableRecords = array();
 		$accountRevisions = $subscribers[0] ?? [];
-		usort($accountRevisions,function($a,$b){ return  $b['from']->sec - $a['from']->sec;});
+		// `from` may arrive as a Mongodloid_Date (legacy) or an int (post-Customer.php:744 normalization); handle both.
+		usort($accountRevisions,function($a,$b){ return ($b['from']->sec ?? $b['from']) - ($a['from']->sec ?? $a['from']);});
 		foreach ($subscribers as $sid => $subscriberList) {
-			usort($subscriberList,function($a,$b){ return  $a['from']->sec - $b['from']->sec;});
+			usort($subscriberList,function($a,$b){ return ($a['from']->sec ?? $a['from']) - ($b['from']->sec ?? $b['from']);});
 			Billrun_Factory::log("Constructing records for sid " . $sid);
 			Billrun_Factory::dispatcher()->trigger('beforeConstructSubscriber',[&$data, &$subscriberList, &$invoiceData, $subsCount, $this]);
 			$aggregatableRecords[] = $this->constructSubscriber($subscriberList, $invoiceData, $subsCount, reset($accountRevisions));
@@ -418,7 +419,6 @@ class Billrun_Cycle_Account extends Billrun_Cycle_Common {
 		$invoice = new Billrun_Cycle_Subscriber_Invoice($data, $invoiceData);
 
 		$invoice->setShouldKeepLinesinMemory($this->invoice->shouldKeepLinesinMemory($subsCount));
-		$invoice->setShouldAggregateUsage( $subsCount < Billrun_Factory::config()->getConfigValue('billrun.max_subscribers_to_aggregate',500) );
 		$subConstratorData['account_info'] = $accountLastRevision;
 		$subConstratorData['history'] = $sorted;
 		$subConstratorData['subscriber_info'] = end($sorted);

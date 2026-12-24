@@ -17,6 +17,7 @@ require_once APPLICATION_PATH . '/application/modules/Billapi/Models/Verificatio
 class Models_Entity {
 
 	use Models_Verification;
+	use Billrun_Traits_Api_OperationsLock;
 
 	/**
 	 * Entirty available statuses values
@@ -196,6 +197,7 @@ class Models_Entity {
 		$fieldConfig = array('fields' => Billrun_Factory::config()->getConfigValue($this->getCustomFieldsPath(), []));
 		$actionConfig = $this->config[$this->action];
 		$config = array_merge($fieldConfig, is_array($actionConfig) ? $actionConfig : []);
+		$config = $this->acceptExternalIdentifier($config, $update);
 		list($translatedQuery, $translatedUpdate, $translatedQueryOptions) = $this->validateRequest($query, $update, $this->action, $config, 999999, true, $options, $duplicateCheck, $customFields);
 		$this->setQuery($translatedQuery);
 		$this->setUpdate($translatedUpdate);
@@ -355,6 +357,47 @@ class Models_Entity {
 		Billrun_Util::setIn($this->update, $field, $isEncrypted ? Billrun_Utils_Encryption::encryptValue($value) : $value);
 	}
 
+	/**
+	 * the id field the entity may be created with when external identifiers are accepted
+	 * (overridden by customers / subscribers)
+	 *
+	 * @return string|null null when the entity does not accept an external id
+	 */
+	protected function getExternalIdentifierFieldName() {
+		return null;
+	}
+
+	/**
+	 * on create of a customer / subscriber with external identifiers accepted,
+	 * the request must supply the id (aid / sid) - it is validated as integer instead of generated
+	 *
+	 * @param array $config action config
+	 * @param array $update the request update
+	 * @return array the action config
+	 * @throws Billrun_Exceptions_Api when the id is missing or is not a positive integer
+	 */
+	protected function acceptExternalIdentifier($config, $update) {
+		$field = $this->getExternalIdentifierFieldName();
+		if ($this->action !== 'create' || empty($field) || !Billrun_Factory::config()->isExternalIdsAccepted()) {
+			return $config;
+		}
+		// external identifiers accepted: the id is not generated, the request must supply it
+		if (!isset($update[$field]) || $update[$field] === '') {
+			throw new Billrun_Exceptions_Api(0, array(), "Mandatory field: $field is missing");
+		}
+		$value = $update[$field];
+		if (!Billrun_Util::isPositiveIntegerValue($value)) {
+			throw new Billrun_Exceptions_Api(0, array(), "Invalid $field: $value, must be a positive integer");
+		}
+		foreach (Billrun_Util::getFieldVal($config['update_parameters'], array()) as $index => $param) {
+			if ($param['name'] === $field) {
+				$config['update_parameters'][$index]['type'] = 'int';
+				unset($config['update_parameters'][$index]['generated']);
+			}
+		}
+		return $config;
+	}
+
 	protected function hasEntitiesWithSameUniqueFieldValue($data, $field, $val, $fieldType = 'string') {
 		Billrun_Factory::log('Running hasEntitiesWithSameUniqueFieldValue for field ' . $field . ' and value ' . $val, Zend_Log::DEBUG);
 		$nonRevisionsQuery = $this->getNotRevisionsOfEntity($data);
@@ -450,19 +493,67 @@ class Models_Entity {
 		if (empty($this->update['creation_time'])) {
 			$this->update['creation_time'] = $this->update['from'];
 		}
-		if ($this->duplicateCheck($this->update)) {
-			$status = $this->insert($this->update);
-            $this->after = $this->update;
-			$this->fixEntityFields($this->before);
-			$this->trackChanges($this->update['_id'] ?? null);
-			$res = isset($status['ok']) && $status['ok'];
-			if($res == 1){
-				$this->applyCacheChange();
+		// parallel creates with the same external id: the duplicate check + insert below run under a lock
+		// lock outside the try: when it throws, the lock belongs to another request and must not be released
+		$this->lockExternalIdentifierCreate();
+		try {
+			if ($this->duplicateCheck($this->update)) {
+				$status = $this->insert($this->update);
+				$this->after = $this->update;
+				$this->fixEntityFields($this->before);
+				$this->trackChanges($this->update['_id'] ?? null);
+				$res = isset($status['ok']) && $status['ok'];
+				if($res == 1){
+					$this->applyCacheChange();
+				}
+				return $res;
+			} else {
+				throw new Billrun_Exceptions_Api(0, array(), 'Entity already exists');
 			}
-			return $res;
-		} else {
-			throw new Billrun_Exceptions_Api(0, array(), 'Entity already exists');
+		} finally {
+			$this->releaseExternalIdentifierCreate();
 		}
+	}
+
+	/**
+	 * lock the external id of the created entity, so a parallel create with the same id is rejected
+	 *
+	 * @throws Billrun_Exceptions_Api when another request holds the lock
+	 */
+	protected function lockExternalIdentifierCreate() {
+		$field = $this->getExternalIdentifierFieldName();
+		if (empty($field) || !Billrun_Factory::config()->isExternalIdsAccepted()) {
+			return;
+		}
+		if (!$this->lock()) {
+			throw new Billrun_Exceptions_Api(0, array(), "{$field} {$this->update[$field]} is being created by another request");
+		}
+	}
+
+	protected function releaseExternalIdentifierCreate() {
+		if (empty($this->getExternalIdentifierFieldName()) || !Billrun_Factory::config()->isExternalIdsAccepted()) {
+			return;
+		}
+		if (!$this->release()) {
+			Billrun_Factory::log("Failed to release external id lock: " . json_encode($this->getInsertData()), Zend_Log::ALERT);
+		}
+	}
+
+	protected function getInsertData() {
+		$field = $this->getExternalIdentifierFieldName();
+		return array(
+			'action' => 'create_' . $this->entityName,
+			'filtration' => $field . '_' . intval($this->update[$field]),
+		);
+	}
+
+	protected function getConflictingQuery() {
+		$data = $this->getInsertData();
+		return array('filtration' => $data['filtration']);
+	}
+
+	protected function getReleaseQuery() {
+		return array_merge($this->getInsertData(), array('end_time' => array('$exists' => false)));
 	}
 
 	/**

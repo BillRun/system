@@ -9,6 +9,8 @@
     "ext_subs_type.external_desc": "Stored in a CRM",
     "ext_subs_type.external_help": "Customers/subscribers stored in an external CRM/ERP and accessed through",
     "ext_subs_auth_cache": "Cache",
+    "ext_subs_accept_external_ids": "Accept external identifiers as the Customer / Subscriber IDs",
+    "ext_subs_accept_external_ids_help": "Allows setting a numeric Customer ID / Subscriber ID when creating a customer / subscriber",
     "ext_subs_auth": "Authorization",
     "ext_subs_auth.url": "Access Token URL",
     "ext_subs_auth.secret": "Client Secret",

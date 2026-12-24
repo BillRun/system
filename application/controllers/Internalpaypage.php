@@ -23,6 +23,14 @@ class InternalPaypageController extends ExternalPaypageController {
 		Billrun_Factory::db();
 	}
 
+	/**
+	 * The page shows the account details, so it requires the same permission as the create action
+	 */
+	public function indexAction() {
+		$this->allowed();
+		parent::indexAction();
+	}
+
 	public function createAction() {
 		$this->allowed();
 		$request = $this->getRequest()->getRequest();
@@ -119,6 +127,6 @@ class InternalPaypageController extends ExternalPaypageController {
 	}
 
 	protected function getPermissionLevel() {
-		return Billrun_Traits_Api_IUserPermissions::PERMISSION_ADMIN;
+		return Billrun_Traits_Api_IUserPermissions::PERMISSION_WRITE;
 	}
 }

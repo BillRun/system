@@ -65,6 +65,9 @@ RUN mkdir -p /data /run/nginx /var/cache/nginx /billrun/cache \
         /data /billrun /run/nginx /var/cache/nginx \
         /etc/nginx/sites-available /etc/nginx/sites-enabled
 
+ARG BILLRUN_VERSION
+ENV BILLRUN_VERSION=${BILLRUN_VERSION}
+
 USER www-data
 
 # Port 8074 is chosen to align with the BillRun ecosystem convention

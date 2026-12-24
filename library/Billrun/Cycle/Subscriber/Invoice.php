@@ -32,7 +32,6 @@ class Billrun_Cycle_Subscriber_Invoice {
         protected $totalGroupHashMap = array();
 
         protected $shouldKeepLinesinMemory = true;
-	protected $shouldAggregateUsage = true;
         
         protected $groupingExtraFields = array();
         protected $groupingEnabled = true;
@@ -107,10 +106,6 @@ class Billrun_Cycle_Subscriber_Invoice {
 
 	public function setShouldKeepLinesinMemory($newValue) {
         $this->shouldKeepLinesinMemory = $newValue;
-	}
-
-	public function setShouldAggregateUsage($newValue) {
-        $this->shouldAggregateUsage = $newValue;
 	}
 	
 	/**
@@ -487,11 +482,7 @@ class Billrun_Cycle_Subscriber_Invoice {
 			//Billrun_Factory::log("Done Processing account Line for $sid : ".  microtime(true));
 			$updatedLines[$line['stamp']] = $line;
 		}
-		if ($this->shouldAggregateUsage) {
-			$this->aggregateLinesToBreakdown($subLines);
-		} else {
-			Billrun_Factory::log('Skipping subscriber '. $this->data['sid'].' usage aggrergation for AID :'. $this->data['aid'],Zend_Log::INFO);
-		}
+		$this->aggregateLinesToBreakdown($subLines);
 
 		return $updatedLines;
 	}

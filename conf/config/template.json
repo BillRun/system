@@ -289,6 +289,7 @@
 				},
 				"cache": true
 		},
+		"accept_external_ids": false,
 		"subscriber" :{"type":"","external_url":"","timeout":""},
         "account" :{"type":"","external_url":"","timeout":""},
         "billable"  :{ "url":""}
