@@ -386,7 +386,8 @@ class Models_Entity {
 			throw new Billrun_Exceptions_Api(0, array(), "Mandatory field: $field is missing");
 		}
 		$value = $update[$field];
-		if (!Billrun_Util::isPositiveIntegerValue($value)) {
+		// the id must be sent as an integer type (a numeric string such as "12" is rejected)
+		if (!Billrun_Util::isPositiveInteger($value)) {
 			throw new Billrun_Exceptions_Api(0, array(), "Invalid $field: " . json_encode($value) . ", must be a positive integer");
 		}
 		foreach (Billrun_Util::getFieldVal($config['update_parameters'], array()) as $index => $param) {
