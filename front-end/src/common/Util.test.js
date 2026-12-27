@@ -5,7 +5,14 @@ import {
   isValueOn,
   ucwordsStrip,
   buildPaymentFileSource,
+  getConfig,
 } from './Util';
+
+it('trims trailing slashes from serverApiUrl', () => {
+  process.env.REACT_APP_serverApiUrl = 'http://localhost:8074///';
+
+  expect(getConfig(['env', 'serverApiUrl'], '')).toEqual('http://localhost:8074');
+});
 
 it('getFieldEntityKey', () => {
   expect(getFieldEntityKey('account')).toEqual('customer');
