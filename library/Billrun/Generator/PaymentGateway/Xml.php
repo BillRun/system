@@ -29,13 +29,27 @@ class Billrun_Generator_PaymentGateway_Xml {
     protected $repeatedTags;
     protected $encoding = 'utf-8';
     protected $transactionsCounter = 0;
+    protected $xsd_file_name;
+    protected $gateway_name;
+    protected $cpf_type;
+    protected $file_type;
+    protected $xsd_validation_errors = array();
+    /**
+     * true when the generated file was validated against the XSD and found invalid
+     * @var bool
+     */
+    protected $xsd_validation_failed = false;
 
-    
+
     public function __construct($options) {
         $this->validateOptions($options['configByType']);
         $this->name_space = isset($options['configByType']['generator']['name_space']) ? $options['configByType']['generator']['name_space'] : $this->name_space;
         $this->root_NS = isset($options['configByType']['generator']['root_attribute']) ? $options['configByType']['generator']['root_attribute'] : $this->root_NS;
         $this->encoding = isset($options['configByType']['generator']['encoding']) ? $options['configByType']['generator']['encoding'] : $this->encoding;
+        $this->xsd_file_name = isset($options['configByType']['generator']['xsd_file']) ? $options['configByType']['generator']['xsd_file'] : null;
+        $this->gateway_name = isset($options['gateway_name']) ? $options['gateway_name'] : null;
+        $this->cpf_type = isset($options['cpf_type']) ? $options['cpf_type'] : null;
+        $this->file_type = isset($options['file_type']) ? $options['file_type'] : null;
         if (isset($options['local_dir'])) {
             $this->local_dir = $options['local_dir'];
         }
@@ -135,6 +149,13 @@ class Billrun_Generator_PaymentGateway_Xml {
             throw new Exception("Billrun_Generator_PaymentGateway_Xml: No common path was found. No generate was made.", Zend_Log::ALERT);
         }
         foreach($structuresArray as $segment => $data){
+            // Only data_structure requires a single repeated tag wrapper (it repeats per row).
+            // header_structure / trailer_structure are emitted once per file; they may contain
+            // multiple sibling sub-trees under the cross-segment commonPath
+            // (e.g. ISO20022 pain.007: <GrpHdr> AND <OrgnlGrpInf> as siblings under <CstmrPmtRvsl>).
+            if ($segment !== 'data_structure') {
+                continue;
+            }
             if((count($structuresArray[$segment]) !== 0) && ((!isset($returnedValue[$segment]) || (count($returnedValue[$segment]) == 0) || empty($returnedValue[$segment]['repeatedTag'])))){
                 throw new Exception($segment . " segment has paths, without repeated tag. No generate was made.", Zend_Log::ALERT);
             }
@@ -203,6 +224,58 @@ class Billrun_Generator_PaymentGateway_Xml {
         }
         $doc->encoding = $this->encoding;
         $doc->save($this->file_path);
+        $this->validateAgainstXsd($doc);
+    }
+
+    /**
+     * Validate the generated XML against the configured XSD, if any.
+     *
+     * The XSD file name comes from generator.xsd_file in config and is resolved under
+     * conf/PaymentGateways/{gateway_name}/{cpf_type}/{file_type}/xsd/.
+     * Any validation errors are accumulated in $this->xsd_validation_errors and exposed via
+     * getXSDValidationErrors() so the calling generator can write them to the log file.
+     */
+    protected function validateAgainstXsd(DOMDocument $doc) {
+        if (empty($this->xsd_file_name) || empty($this->gateway_name) || empty($this->cpf_type) || empty($this->file_type)) {
+            return;
+        }
+        $xsdDir = APPLICATION_PATH
+            . DIRECTORY_SEPARATOR . 'conf'
+            . DIRECTORY_SEPARATOR . 'PaymentGateways'
+            . DIRECTORY_SEPARATOR . $this->gateway_name
+            . DIRECTORY_SEPARATOR . $this->cpf_type
+            . DIRECTORY_SEPARATOR . $this->file_type
+            . DIRECTORY_SEPARATOR . 'xsd';
+        $xsdPath = $xsdDir . DIRECTORY_SEPARATOR . $this->xsd_file_name;
+        if (!is_file($xsdPath)) {
+            $this->xsd_validation_failed = true;
+            $this->xsd_validation_errors[] = 'XSD file not found at ' . $xsdPath . ' - cannot validate file ' . $this->file_name;
+            return;
+        }
+        libxml_use_internal_errors(true);
+        if (!$doc->schemaValidate($xsdPath)) {
+            $this->xsd_validation_failed = true;
+            foreach (libxml_get_errors() as $error) {
+                $this->xsd_validation_errors[] = 'XSD validation of file ' . $this->file_name . ': line ' . $error->line . ' - ' . trim($error->message);
+            }
+            libxml_clear_errors();
+            return;
+        }
+        Billrun_Factory::log('XSD validation of file ' . $this->file_name . ' against ' . $this->xsd_file_name . ' passed', Zend_Log::INFO);
+    }
+
+    public function getXSDValidationErrors() {
+        return $this->xsd_validation_errors;
+    }
+
+    /**
+     * Whether the generated file failed the XSD validation (a missing XSD file
+     * counts as a failure - the file cannot be validated, so it is not sent).
+     *
+     * @return bool
+     */
+    public function isXSDValidationFailed() {
+        return $this->xsd_validation_failed;
     }
 
     /**
@@ -217,11 +290,14 @@ class Billrun_Generator_PaymentGateway_Xml {
     protected function pathAsArray($segment, $repeatedTag, $nodeIndex, $currentDataFieldIndex) {
         $path = $this->workingArray[$segment][$nodeIndex][$currentDataFieldIndex]['path'];
         $path = str_replace($this->commonPath, "", $path);
+        $path = ltrim($path, $this->pathDelimiter);
         $pathAsArray = explode($this->pathDelimiter, $path);
-        for ($i = 0; $i < count($pathAsArray); $i++) {
-            if ($pathAsArray[$i] == $repeatedTag) {
-                $pathAsArray = array_slice($pathAsArray, $i, NULL, TRUE);
-                break;
+        if (!empty($repeatedTag)) {
+            for ($i = 0; $i < count($pathAsArray); $i++) {
+                if ($pathAsArray[$i] == $repeatedTag) {
+                    $pathAsArray = array_slice($pathAsArray, $i, NULL, TRUE);
+                    break;
+                }
             }
         }
         return $pathAsArray;

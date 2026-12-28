@@ -100,6 +100,37 @@ class realtimeCommonCest
         $this->assertBalanceCharges($I, $sid, $cost, $costWithTax, 'lines priced again after the rebalance');
     }
 
+    /** BRCD-5483 - the response is stored also on lines that unify moved to the archive */
+    public function realtimeResponseIsStoredOnUnifiedLines(ApiTester $I): void
+    {
+        $I->setSettings('usage_types', [[
+            'usage_type' => 'call', 'label' => 'call', 'property_type' => 'time',
+            'invoice_uom' => 'seconds', 'input_uom' => 'seconds',
+        ]]);
+        $fileType = 'rt_common_unify';
+        $I->setSettings('file_types', array_merge($this->inputProcessor, ['file_type' => $fileType, 'unify' => ['unification_fields' => [
+            'required' => ['fields' => ['urt', 'type', 'aid'], 'match' => []],
+            'stamp' => ['value' => ['sid', 'arate_key'], 'field' => []],
+            'fields' => [['match' => ['type' => "/^$fileType$/"], 'update' => [
+                ['operation' => '$setOnInsert', 'data' => ['arate_key', 'usaget', 'urt', 'aid', 'sid']],
+                ['operation' => '$inc', 'data' => ['usagev', 'aprice', 'final_charge']],
+            ]]],
+        ]]]));
+        $uniq = time();
+        $I->generateRate(['key' => "RT_UNIFY_$uniq"]);
+        $I->generatePlan(['name' => "RT_UNIFY_PLAN_$uniq"]);
+        $I->createAccountWithAllMandatoryCustomFields();
+        $aid = json_decode($I->grabResponse(), true)['entity']['aid'];
+        $I->generateSubscriber(['aid' => $aid, 'plan' => "RT_UNIFY_PLAN_$uniq", 'from' => '2025-01-01']);
+        $sid = json_decode($I->grabResponse(), true)['entity']['sid'];
+
+        foreach ([10, 20] as $volume) { // the second request is unified with the line of the first
+            $I->sendRealTimeRequest($fileType, ['sid' => $sid, 'rate' => "RT_UNIFY_$uniq", 'date' => date(DATE_ATOM), 'volume' => $volume]);
+            $I->verifyCollectionRecord('archive', ['sid' => $sid, 'usagev' => $volume, 'u_s' => ['$exists' => true], 'response.grantedVolume' => $volume]);
+        }
+        $I->verifyCollectionRecord('lines', ['sid' => $sid, 'source' => 'unify', 'lcount' => 2]);
+    }
+
     /** the subscriber balance holds the given charges, in total and under the usage type */
     protected function assertBalanceCharges(ApiTester $I, $sid, $cost, $costWithTax, $message)
     {

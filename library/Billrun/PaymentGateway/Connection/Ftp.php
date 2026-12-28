@@ -71,6 +71,24 @@ class Billrun_PaymentGateway_Connection_Ftp extends Billrun_PaymentGateway_Conne
 			ftp_put($ftpResource, $remote, $local, FTP_BINARY);
 		}
 	}
+
+	public function deleteExportedFile($fileName) {
+		if (empty($this->connection)) {
+			return false;
+		}
+		$remote      = rtrim($this->remoteDir, '/') . '/' . $fileName;
+		$ftpResource = $this->connection->getConnection();
+		return @ftp_delete($ftpResource, $remote);
+	}
+
+	public function remoteFileExists($fileName) {
+		if (empty($this->connection)) {
+			return false;
+		}
+		$remote      = rtrim($this->remoteDir, '/') . '/' . $fileName;
+		$ftpResource = $this->connection->getConnection();
+		return @ftp_size($ftpResource, $remote) !== -1;
+	}
 	
 	/**
 	 * Receive files from the ftp host.

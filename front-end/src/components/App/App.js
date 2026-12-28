@@ -228,6 +228,7 @@ class App extends Component {
     'charging':                      'Charging',
     'payment-files':                 'Transactions Request File',
     'response-payment-files':        'Transactions Response File',
+    'reversals':                     'Reversals',
     'settings':                      'General Settings',
     'payment_gateways':              'Payment Gateways',
     'select_input_processor_template': 'Create New Input Processor',

@@ -21,6 +21,9 @@ class CreditguardTest extends \Codeception\Test\Unit
      protected function _after()
     {
       $this->tester->restoreTimezone();
+      // Billrun_Base::getInstance caches instances by args - drop them so no
+      // test leaks cached state (generator, config readers) into the next one
+      $this->tester->resetBillrunInstances();
     }
     
     public function testEnable()

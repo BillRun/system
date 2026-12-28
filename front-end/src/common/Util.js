@@ -44,6 +44,9 @@ export const getConfig = (key, defaultValue = null) => {
             if (value[0].startsWith('REACT_APP_')) {
               const envKey = value[0].replace("REACT_APP_", "");
               let envValue = value[1];
+              if (envKey === 'serverApiUrl') {
+                envValue = envValue.replace(/\/+$/, '');
+              }
               if (value[1] === 'true') {
                 envValue = true;
               } else if(value[1] === 'false') {

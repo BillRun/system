@@ -82,10 +82,15 @@ class SendFileModel {
 	public function getConfiguredConnections($file_type) {
 		if (!empty($file_type['senders']['connections'])) {
 			return $file_type['senders']['connections'];
-		} elseif (!empty($file_type['transactions_request'])) {
-			return array_column($file_type['transactions_request'], 'export');
 		}
-		return [];
+		$connections = [];
+		if (!empty($file_type['transactions_request'])) {
+				$connections = array_merge($connections, array_column($file_type['transactions_request'], 'export'));
+		}
+		if (!empty($file_type['reversals'])) {
+				$connections = array_merge($connections, array_column($file_type['reversals'], 'export'));
+		}
+		return $connections;
 	}
 
 
@@ -97,7 +102,9 @@ class SendFileModel {
 		switch ($this->type) {
 			case 'payment_gateways':
 				$query['source'] = 'custom_payment_files';
-				$query['payments_file_type'] = 'transactions_request';
+				$query['payments_file_type'] = ['$in' => ['transactions_request', 'reversals']];
+				// a batch/parent log mirrors its members' upload times but is not a file
+				$query['is_batch_log'] = ['$ne' => true];
 				break;
 			case 'export_generators':
 				$query['source'] = 'export';

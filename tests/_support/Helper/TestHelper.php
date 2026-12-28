@@ -207,6 +207,38 @@ class TestHelper extends \Codeception\Module {
     }
 
     /**
+     * Set the day of the month the cycle starts on (billrun.charging_day) and the multi day
+     * cycle mode (billrun.multi_day_cycle) - for tests of cycles that do not start on the 1st.
+     *
+     * Billrun_Billingcycle caches the start / end time of every billrun key in process-wide
+     * statics and the charging day is not a part of the cache key, so the cache is dropped -
+     * otherwise a billrun key that another test already used keeps the dates of the previous
+     * charging day.
+     *
+     * @param int  $chargingDay
+     * @param bool $multiDayCycle
+     * @return array the previous [charging day, multi day cycle] values - hand them back when
+     *               the test ends: $I->setChargingDay(...$previous)
+     */
+    public function setChargingDay($chargingDay, $multiDayCycle = false)
+    {
+        $config = \Billrun_Factory::config();
+        $previous = [$config->getConfigChargingDay(), $config->isMultiDayCycle()];
+        $this->overrideConfigValue('billrun.charging_day', [
+            'v' => (int) $chargingDay,
+            't' => 'Number',
+            'range' => ['min' => 1, 'max' => 28],
+        ]);
+        $this->overrideConfigValue('billrun.multi_day_cycle', (bool) $multiDayCycle);
+        foreach (['cycleStartTable', 'cycleEndTable'] as $table) {
+            $cycleTimes = new \ReflectionProperty('Billrun_Billingcycle', $table);
+            $cycleTimes->setAccessible(true);
+            $cycleTimes->setValue(null, null);
+        }
+        return $previous;
+    }
+
+    /**
      * Drive the file processor over the given path, which may be either a
      * single file or a directory of files. A directory is iterated in one
      * processor run so any cached calculators are reused across files (the

@@ -88,6 +88,17 @@ if test -d "/plugin/docker/billrun-docker/mockup-servers/crm_data/plugins/"; the
      done
 fi
 
+if test -d "/plugin/conf/PaymentGateways/"; then
+     cd /plugin/conf/PaymentGateways/
+     for xsd_src in */*/*/xsd/*.xsd
+     do
+          [ -f "$xsd_src" ] || continue
+          mkdir -p "/billrun/conf/PaymentGateways/$(dirname "$xsd_src")"
+          rm -f "/billrun/conf/PaymentGateways/$xsd_src"
+          ln -s "/plugin/conf/PaymentGateways/$xsd_src" "/billrun/conf/PaymentGateways/$xsd_src"
+     done
+fi
+
 if test -d "/plugin/application/migrations/"; then
      cd /plugin/application/migrations/
      mkdir -p "/billrun/application/migrations/plugins/"

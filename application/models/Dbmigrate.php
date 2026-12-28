@@ -35,6 +35,24 @@ class DbmigrateModel {
 	protected $lastConfig;
 
 	/**
+	 * Task codes that failed with an expected error in the last execute().
+	 *
+	 * @var string[]
+	 */
+	protected $failedTasks = [];
+
+	/**
+	 * Task codes that failed with an expected error
+	 * (Billrun_Migration_Exception_Error) in the last execute(). They were
+	 * not recorded and will be retried on the next run.
+	 *
+	 * @return string[]
+	 */
+	public function getFailedTasks() {
+		return $this->failedTasks;
+	}
+
+	/**
 	 * Full migration flow: load config, apply migrations, save config.
 	 *
 	 * @param Billrun_Db $db
@@ -51,9 +69,23 @@ class DbmigrateModel {
 			return false;
 		}
 
-		$this->applyMigrations($db, $controller, $basePath);
+		$this->failedTasks = [];
+		try {
+			$this->applyMigrations($db, $controller, $basePath);
+		} catch (Throwable $e) {
+			// A migration threw something other than skip / expected error:
+			// keep what the migrations before it did (runOnce already dropped
+			// its own config changes), then fail.
+			$this->saveConfig($db);
+			$this->log($controller, 'DB data migrations aborted.');
+			throw $e;
+		}
 		$this->saveConfig($db);
-		$this->log($controller, 'DB data migrations done.');
+		if ($this->failedTasks) {
+			$this->log($controller, 'DB data migrations done, with errors in ' . implode(', ', $this->failedTasks) . ' (will be retried on the next run).');
+		} else {
+			$this->log($controller, 'DB data migrations done.');
+		}
 		return true;
 	}
 
@@ -172,9 +204,21 @@ class DbmigrateModel {
 	 * Guard a callback so it runs at most once per task code across migration
 	 * runs. The task code is recorded in lastConfig.past_migration_tasks.
 	 *
+	 * When the callback throws, the config changes it made are discarded and
+	 * the task code is not recorded, so it is retried on the next run. Then:
+	 * - Billrun_Migration_Exception_NotApplicable: reported as skipped, the
+	 *   next migration runs.
+	 * - Billrun_Migration_Exception_Error (expected error): logged (ERR),
+	 *   added to getFailedTasks(), the next migration runs.
+	 * - anything else (a plain Billrun_Migration_Exception from abort(), or
+	 *   an unexpected exception / PHP error): logged (ALERT) and re-thrown to
+	 *   stop the run.
+	 *
 	 * @param string   $taskCode e.g. 'BRCD-1443' - must end in -<digits>
 	 * @param callable $callback no-arg callable performing the migration
 	 * @param mixed    $controller optional controller for addOutput
+	 * @return bool true if the callback ran and was recorded
+	 * @throws Throwable anything the callback threw, other than a not-applicable or an expected error
 	 */
 	public function runOnce($taskCode, callable $callback, $controller = null) {
 		if (!isset($this->lastConfig['past_migration_tasks']) || !is_array($this->lastConfig['past_migration_tasks'])) {
@@ -182,15 +226,60 @@ class DbmigrateModel {
 		}
 		$taskCode = strtoupper($taskCode);
 		if (in_array($taskCode, $this->lastConfig['past_migration_tasks'], true)) {
-			return;
+			return false;
 		}
 		if (!preg_match('/.*-\d+$/', $taskCode)) {
 			$this->log($controller, 'Illegal task code ' . $taskCode);
-			return;
+			return false;
 		}
 		$this->log($controller, 'running task ' . $taskCode);
-		$callback();
+		// The migration holds lastConfig by reference: assigning the snapshot
+		// back undoes its changes in place.
+		$snapshot = $this->lastConfig;
+		try {
+			$callback();
+		} catch (Billrun_Migration_Exception_NotApplicable $e) {
+			$this->lastConfig = $snapshot;
+			$this->log($controller, $this->describeFailure($taskCode, $e));
+			return false;
+		} catch (Billrun_Migration_Exception_Error $e) {
+			$this->lastConfig = $snapshot;
+			$this->failedTasks[] = $taskCode;
+			$message = $this->describeFailure($taskCode, $e);
+			Billrun_Factory::log($message, Zend_Log::ERR);
+			$this->log($controller, 'Error: ' . $message);
+			return false;
+		} catch (Throwable $e) {
+			$this->lastConfig = $snapshot;
+			$message = $this->describeFailure($taskCode, $e);
+			Billrun_Factory::log($message, Zend_Log::ALERT);
+			$this->log($controller, 'Aborting: ' . $message);
+			throw $e;
+		}
 		$this->lastConfig['past_migration_tasks'][] = $taskCode;
+		return true;
+	}
+
+	/**
+	 * One-line description of what a migration threw, starting with its task
+	 * code. The skip / error / abort helpers already put the task code first;
+	 * an exception that is not a Billrun_Migration_Exception also gets its
+	 * class name, file and line.
+	 *
+	 * @param string    $taskCode
+	 * @param Throwable $e
+	 * @return string
+	 */
+	protected function describeFailure($taskCode, Throwable $e) {
+		$message = $e->getMessage();
+		if (stripos($message, $taskCode . ':') === 0) {
+			return $message;
+		}
+		if ($e instanceof Billrun_Migration_Exception) {
+			return $taskCode . ': ' . $message;
+		}
+		return $taskCode . ': ' . get_class($e) . ': ' . $message
+			. ' (' . basename($e->getFile()) . ':' . $e->getLine() . ')';
 	}
 
 	/**

@@ -25,6 +25,28 @@ class CollectionWrapper extends \Codeception\Module
         return $this->mongodb()->grabFromCollection($collection, $criteria);
     }
 
+    /**
+     * Grab all the documents of a collection that match the criteria, as raw arrays
+     *
+     * @param string $collection Collection name
+     * @param array $criteria Search criteria
+     * @param array $sort Optional sort, e.g. ['file_name' => 1]
+     * @return array
+     */
+    public function getAllFromCollection($collection, array $criteria = [], array $sort = [])
+    {
+        $cursor = \Billrun_Factory::db()->getCollection($collection)->query($criteria)->cursor()
+            ->setReadPreference('RP_PRIMARY');
+        if (!empty($sort)) {
+            $cursor->sort($sort);
+        }
+        $documents = [];
+        foreach ($cursor as $document) {
+            $documents[] = $document->getRawData();
+        }
+        return $documents;
+    }
+
     public function enableCahce()
   {
     $lastConfig = \Billrun_Factory::db()->configCollection();

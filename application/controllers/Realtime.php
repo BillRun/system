@@ -231,17 +231,22 @@ class RealtimeController extends ApiController {
 		Billrun_Factory::log("Realtime req: " . print_R($this->event, 1), Billrun_Log::DEBUG);
 		Billrun_Factory::log("Realtime res: " . print_R($response, 1), Billrun_Log::DEBUG);
 		Billrun_Factory::log("Realtime res enc: " . print_R($responseEncoded, 1), Billrun_Log::DEBUG);
-		$this->updateLineResponse($data, $response);
+		$this->updateLineResponse($responder->getRow(), $response);
 		return $response;
 	}
 
 	/**
 	 * method to return the collection the initial line exists
-	 * in prepaid it would be archive collection, while postpaid it will be lines collection
-	 * 
+	 * in prepaid it would be archive collection, while postpaid it will be lines collection,
+	 * unless the line was unified (u_s) - then it was moved to archive collection
+	 *
+	 * @param array $data the line data (optional)
 	 * @return Mongodloid_Collection
 	 */
-	protected function getBaseCollection() {
+	protected function getBaseCollection($data = []) {
+		if (!empty($data['u_s'])) {
+			return Billrun_Factory::db()->archiveCollection();
+		}
 		if ($this->config['realtime']['postpay_charge']) {
 			return Billrun_Factory::db()->linesCollection();
 		}
@@ -255,15 +260,23 @@ class RealtimeController extends ApiController {
 	 * @param array $response realtime api response
 	 */
 	protected function updateLineResponse($data, $response) {
-		$coll = $this->getBaseCollection();
+		$coll = $this->getBaseCollection($data);
 		$query = array(
 			'stamp' => $data['stamp'],
 		);
-		$update = array(
-			'$set' => array(
-				'response' => (array) $response,
-			)
-		);
+		$set = [
+			'response' => (array) $response,
+		];
+		// TODO: plugins may change granted_return_code on response building (e.g. afterGetGrantedUnit),
+		// after the line was already stored, so re-persist it to keep the stored line aligned with the
+		// actual response. Ideally such decisions should move to the calculators stage (before store),
+		// making this write-back redundant
+		if (isset($data['granted_return_code'])) {
+			$set['granted_return_code'] = $data['granted_return_code'];
+		}
+		$update = [
+			'$set' => $set,
+		];
 		$coll->update($query, $update);
 	}
 

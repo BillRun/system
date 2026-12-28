@@ -188,6 +188,20 @@ class Billrun_Processor_PaymentGateway_Custom extends Billrun_Processor_Updater 
 			}
 			$this->updateLogCollection($fileCorrelationObj);
 		}
+		if (!empty($this->correlatedValue)) {
+			$requestLog = $this->log->query(['stamp' => $this->correlatedValue])->cursor()->current();
+			$cancelledStatuses = [
+				Billrun_Generator_PaymentGateway_Custom_TransactionsRequest::CANCELLED_FILE_STATE,
+				Billrun_Generator_PaymentGateway_Custom_TransactionsRequest::CANCELLATION_IN_PROGRESS_FILE_STATE,
+				Billrun_Generator_PaymentGateway_Custom_TransactionsRequest::CANCELLATION_FAILED_FILE_STATE,
+			];
+			if (!empty($requestLog) && in_array($requestLog['cancellation_status'] ?? '', $cancelledStatuses)) {
+				$message = "Aborting response processing: related request file (stamp: {$this->correlatedValue}) has been cancelled or is being cancelled.";
+				Billrun_Factory::log($message, Zend_Log::ALERT);
+				$this->informationArray['errors'][] = $message;
+				return false;
+			}
+		}
                 if(isset($currentProcessor['file_status']) && !empty($currentProcessor['file_status'])){
 			Billrun_Factory::log("File status is " . $currentProcessor['file_status'], Zend_Log::DEBUG);
                 if ($currentProcessor['file_status'] == 'only_rejections' || $currentProcessor['file_status'] == 'only_acceptance') {
@@ -375,7 +389,7 @@ class Billrun_Processor_PaymentGateway_Custom extends Billrun_Processor_Updater 
 			$row_val = Billrun_Util::getIn($row, $field_conf['file_field'], "");
 			$res[$field_conf['field']] = [$field_conf['op'] => ($field_conf['type'] == 'int') ? intval($row_val) : (($field_conf['type'] == 'float') ? floatval($row_val) : $row_val)];
 		}
-		$res['generated_pg_file_log'] = ['$exists' => true];
+		$res['log_stamp'] = ['$exists' => true];
 		return $res;
 	}
 
@@ -405,7 +419,7 @@ class Billrun_Processor_PaymentGateway_Custom extends Billrun_Processor_Updater 
 	protected function getOrigFileBills($fileStamp) {
 		$nonRejectedOrCanceled = Billrun_Bill::getNotRejectedOrCancelledQuery();
 		$query = array(
-			'generated_pg_file_log' => $fileStamp,
+			'log_stamp' => $fileStamp,
 			'confirmation_time' => array('$exists' => false)
 		);
 		$query = array_merge($query, $nonRejectedOrCanceled);

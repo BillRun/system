@@ -167,6 +167,9 @@
 	"paymentsFiles":{
 		"fields": []
 	},
+	"paymentsReversals":{
+		"fields": []
+	},
 	"paymentsTransactionsResponse":{
 		"fields": []
 	},
@@ -273,6 +276,7 @@
 	"plays": [
 		{ "name": "Default", "enabled": true, "default": true }
 	],
+	"payments": {},
 	"subscribers":{
 		"external_authentication": {
 			"type": "oauth2",

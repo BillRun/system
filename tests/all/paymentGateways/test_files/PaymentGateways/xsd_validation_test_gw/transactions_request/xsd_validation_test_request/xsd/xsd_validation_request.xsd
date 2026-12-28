@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Schema of the request file that XsdValidationRequestFileTest generates (BRCD-5313) -->
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
+           xmlns="urn:billrun:tests:xsd_validation_request"
+           targetNamespace="urn:billrun:tests:xsd_validation_request"
+           elementFormDefault="qualified">
+    <xs:element name="Document">
+        <xs:complexType>
+            <xs:sequence>
+                <xs:element name="PaymentRequest" type="PaymentRequest"/>
+            </xs:sequence>
+        </xs:complexType>
+    </xs:element>
+    <xs:complexType name="PaymentRequest">
+        <xs:sequence>
+            <xs:element name="Header" type="Header"/>
+            <xs:element name="Payment" type="Payment" maxOccurs="unbounded"/>
+        </xs:sequence>
+    </xs:complexType>
+    <xs:complexType name="Header">
+        <xs:sequence>
+            <xs:element name="MsgId" type="Max35Text"/>
+            <xs:element name="NbOfTxs" type="xs:positiveInteger"/>
+        </xs:sequence>
+    </xs:complexType>
+    <xs:complexType name="Payment">
+        <xs:sequence>
+            <xs:element name="TxId" type="Max35Text"/>
+            <xs:element name="Amount" type="xs:decimal"/>
+            <xs:element name="CustId" type="CustomerId"/>
+        </xs:sequence>
+    </xs:complexType>
+    <xs:simpleType name="Max35Text">
+        <xs:restriction base="xs:string">
+            <xs:minLength value="1"/>
+            <xs:maxLength value="35"/>
+        </xs:restriction>
+    </xs:simpleType>
+    <!-- digits only: an account whose customer_id holds anything else fails the validation -->
+    <xs:simpleType name="CustomerId">
+        <xs:restriction base="xs:string">
+            <xs:pattern value="[0-9]{1,9}"/>
+        </xs:restriction>
+    </xs:simpleType>
+</xs:schema>
